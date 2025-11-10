@@ -1,0 +1,459 @@
+"""
+Core statistical functions for pqstats
+"""
+
+import re
+from pathlib import Path
+from typing import List, Optional, Tuple, Dict, Any
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+
+def auto_detect_columns(df: pd.DataFrame) -> Tuple[List[str], List[str], Optional[str]]:
+    """
+    Auto-detect control and experimental group columns.
+    
+    Looks for patterns like "对照组1", "对照组2", etc. and "实验组1", "实验组2", etc.
+    
+    Args:
+        df: Input dataframe
+        
+    Returns:
+        Tuple of (control_cols, experimental_cols, description_col)
+    """
+    columns = df.columns.tolist()
+    
+    # Pattern matching for Chinese column names
+    control_pattern = re.compile(r'对照组\d+')
+    exp_pattern = re.compile(r'实验组\d+')
+    
+    control_cols = [col for col in columns if control_pattern.match(str(col))]
+    exp_cols = [col for col in columns if exp_pattern.match(str(col))]
+    
+    # Sort by number
+    def extract_number(col_name: str) -> int:
+        match = re.search(r'\d+', str(col_name))
+        return int(match.group()) if match else 0
+    
+    control_cols = sorted(control_cols, key=extract_number)
+    exp_cols = sorted(exp_cols, key=extract_number)
+    
+    # Try to find description column
+    desc_col = None
+    for possible_desc in ['Description', 'description', '描述', 'Gene', 'Protein', 'ID']:
+        if possible_desc in columns:
+            desc_col = possible_desc
+            break
+    
+    return control_cols, exp_cols, desc_col
+
+
+def calculate_group_means(df: pd.DataFrame, columns: List[str]) -> pd.Series:
+    """
+    Calculate mean for a group of columns, ignoring NaN values.
+    
+    Args:
+        df: Input dataframe
+        columns: List of column names to average
+        
+    Returns:
+        Series with mean values
+    """
+    if not columns:
+        raise ValueError("No columns provided for mean calculation")
+    
+    # Convert to numeric, coercing errors to NaN
+    data = df[columns].apply(pd.to_numeric, errors='coerce')
+    
+    # Calculate mean ignoring NaN (axis=1 means row-wise)
+    return data.mean(axis=1, skipna=True)
+
+
+def welch_ttest(control_data: pd.DataFrame, exp_data: pd.DataFrame) -> Tuple[pd.Series, pd.Series]:
+    """
+    Perform Welch's t-test (unequal variance) for each row.
+    
+    Args:
+        control_data: DataFrame with control group columns
+        exp_data: DataFrame with experimental group columns
+        
+    Returns:
+        Tuple of (t_statistics, p_values)
+    """
+    n_rows = len(control_data)
+    p_values = pd.Series([np.nan] * n_rows, index=control_data.index)
+    t_stats = pd.Series([np.nan] * n_rows, index=control_data.index)
+    
+    for idx in control_data.index:
+        # Get valid (non-NaN) values for this row
+        ctrl_vals = control_data.loc[idx].dropna()
+        exp_vals = exp_data.loc[idx].dropna()
+        
+        # Need at least 2 valid samples in each group
+        if len(ctrl_vals) >= 2 and len(exp_vals) >= 2:
+            try:
+                # Welch's t-test (equal_var=False)
+                t_stat, p_val = stats.ttest_ind(ctrl_vals, exp_vals, equal_var=False, nan_policy='omit')
+                t_stats.loc[idx] = t_stat
+                p_values.loc[idx] = p_val
+            except Exception:
+                # If test fails for any reason, leave as NaN
+                pass
+    
+    return t_stats, p_values
+
+
+def benjamini_hochberg_correction(p_values: pd.Series) -> pd.Series:
+    """
+    Strict Benjamini-Hochberg FDR correction.
+    
+    Only corrects finite p-values, maintains monotonicity.
+    
+    Args:
+        p_values: Series of p-values
+        
+    Returns:
+        Series of q-values (FDR-corrected p-values)
+    """
+    q_values = pd.Series([np.nan] * len(p_values), index=p_values.index)
+    
+    # Get finite p-values
+    finite_mask = np.isfinite(p_values)
+    finite_p = p_values[finite_mask]
+    
+    if len(finite_p) == 0:
+        return q_values
+    
+    # Sort p-values and keep track of original indices
+    sorted_indices = finite_p.argsort()
+    sorted_p = finite_p.iloc[sorted_indices]
+    
+    n = len(sorted_p)
+    
+    # BH correction: q_i = p_i * n / rank_i
+    ranks = np.arange(1, n + 1)
+    q_sorted = sorted_p.values * n / ranks
+    
+    # Enforce monotonicity (from right to left)
+    for i in range(n - 2, -1, -1):
+        if q_sorted[i] > q_sorted[i + 1]:
+            q_sorted[i] = q_sorted[i + 1]
+    
+    # Cap at 1.0
+    q_sorted = np.minimum(q_sorted, 1.0)
+    
+    # Map back to original indices
+    q_values.iloc[finite_mask] = pd.Series(q_sorted, index=sorted_indices).sort_index().values
+    
+    return q_values
+
+
+def calculate_statistics(
+    df: pd.DataFrame,
+    control_cols: List[str],
+    exp_cols: List[str],
+    desc_col: Optional[str] = None,
+    alpha: float = 0.05,
+    lfc_threshold: float = 1.0
+) -> pd.DataFrame:
+    """
+    Calculate all statistics: means, FC, log2FC, p-value, q-value, significance.
+    
+    Args:
+        df: Input dataframe
+        control_cols: Control group column names
+        exp_cols: Experimental group column names
+        desc_col: Description column name (optional)
+        alpha: Significance threshold for q-value
+        lfc_threshold: Log2FC threshold for significance
+        
+    Returns:
+        DataFrame with all results
+    """
+    # Create results dataframe
+    results = pd.DataFrame(index=df.index)
+    
+    # Copy description column if provided
+    if desc_col and desc_col in df.columns:
+        results[desc_col] = df[desc_col]
+    
+    # Calculate means
+    results['对照组均值'] = calculate_group_means(df, control_cols)
+    results['实验组均值'] = calculate_group_means(df, exp_cols)
+    
+    # Calculate fold change
+    results['fc'] = results['实验组均值'] / results['对照组均值']
+    results['log2fc'] = np.log2(results['fc'])
+    
+    # Perform Welch's t-test
+    control_data = df[control_cols].apply(pd.to_numeric, errors='coerce')
+    exp_data = df[exp_cols].apply(pd.to_numeric, errors='coerce')
+    
+    t_stats, p_values = welch_ttest(control_data, exp_data)
+    results['p_value'] = p_values
+    
+    # BH-FDR correction
+    results['q_value'] = benjamini_hochberg_correction(p_values)
+    
+    # Determine significance
+    results['significant'] = (
+        (np.abs(results['log2fc']) >= lfc_threshold) &
+        (results['q_value'] < alpha)
+    )
+    
+    # Determine direction
+    def classify_direction(row):
+        if not row['significant']:
+            return 'NS'
+        elif row['log2fc'] > 0:
+            return 'Up'
+        else:
+            return 'Down'
+    
+    results['direction'] = results.apply(classify_direction, axis=1)
+    
+    return results
+
+
+def save_results_to_excel(
+    source_df: pd.DataFrame,
+    results_df: pd.DataFrame,
+    params: Dict[str, Any],
+    output_path: Path
+) -> None:
+    """
+    Save results to Excel with three sheets: Source, Results, Params.
+    
+    Args:
+        source_df: Original input data
+        results_df: Statistical results
+        params: Analysis parameters
+        output_path: Output file path
+    """
+    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        # Source data
+        source_df.to_excel(writer, sheet_name='Source', index=False)
+        
+        # Results
+        results_df.to_excel(writer, sheet_name='Results', index=False)
+        
+        # Parameters
+        params_df = pd.DataFrame([
+            {'Parameter': k, 'Value': str(v)} for k, v in params.items()
+        ])
+        params_df.to_excel(writer, sheet_name='Params', index=False)
+
+
+def create_volcano_plot(
+    results_df: pd.DataFrame,
+    alpha: float = 0.05,
+    lfc_threshold: float = 1.0,
+    output_path: Optional[Path] = None,
+    title: str = "Volcano Plot"
+) -> plt.Figure:
+    """
+    Create volcano plot: log2FC vs -log10(q-value).
+    
+    Args:
+        results_df: Results dataframe with log2fc and q_value columns
+        alpha: Significance threshold for q-value
+        lfc_threshold: Log2FC threshold
+        output_path: Optional path to save the plot
+        title: Plot title
+        
+    Returns:
+        Matplotlib figure
+    """
+    # Prepare data
+    plot_data = results_df.copy()
+    plot_data['-log10(q)'] = -np.log10(plot_data['q_value'])
+    
+    # Remove infinite and NaN values for plotting
+    plot_data = plot_data[np.isfinite(plot_data['log2fc']) & np.isfinite(plot_data['-log10(q)'])]
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(10, 8))
+    
+    # Color by direction
+    colors = []
+    for _, row in plot_data.iterrows():
+        if row['direction'] == 'Up':
+            colors.append('#d62728')  # Red
+        elif row['direction'] == 'Down':
+            colors.append('#1f77b4')  # Blue
+        else:
+            colors.append('#7f7f7f')  # Gray
+    
+    # Scatter plot
+    ax.scatter(
+        plot_data['log2fc'],
+        plot_data['-log10(q)'],
+        c=colors,
+        alpha=0.6,
+        s=20,
+        edgecolors='none'
+    )
+    
+    # Add threshold lines
+    ax.axhline(y=-np.log10(alpha), color='black', linestyle='--', linewidth=1, alpha=0.5, label=f'q = {alpha}')
+    ax.axvline(x=lfc_threshold, color='black', linestyle='--', linewidth=1, alpha=0.5)
+    ax.axvline(x=-lfc_threshold, color='black', linestyle='--', linewidth=1, alpha=0.5, label=f'|log2FC| = {lfc_threshold}')
+    
+    # Labels and title
+    ax.set_xlabel('log₂(Fold Change)', fontsize=12)
+    ax.set_ylabel('-log₁₀(q-value)', fontsize=12)
+    ax.set_title(title, fontsize=14, fontweight='bold')
+    
+    # Legend
+    from matplotlib.patches import Patch
+    legend_elements = [
+        Patch(facecolor='#d62728', label=f'Up ({sum(plot_data["direction"] == "Up")})'),
+        Patch(facecolor='#1f77b4', label=f'Down ({sum(plot_data["direction"] == "Down")})'),
+        Patch(facecolor='#7f7f7f', label=f'NS ({sum(plot_data["direction"] == "NS")})')
+    ]
+    ax.legend(handles=legend_elements, loc='upper right')
+    
+    # Grid
+    ax.grid(True, alpha=0.3, linestyle=':')
+    
+    # Tight layout
+    plt.tight_layout()
+    
+    # Save if path provided
+    if output_path:
+        fig.savefig(output_path, dpi=300, bbox_inches='tight')
+    
+    return fig
+
+
+def load_data(
+    input_path: Path,
+    sheet_name: Optional[str] = None
+) -> pd.DataFrame:
+    """
+    Load data from Excel, CSV, or TSV file.
+    
+    Args:
+        input_path: Path to input file
+        sheet_name: Sheet name for Excel files (None for first sheet)
+        
+    Returns:
+        DataFrame with loaded data
+    """
+    suffix = input_path.suffix.lower()
+    
+    if suffix in ['.xlsx', '.xls']:
+        if sheet_name:
+            df = pd.read_excel(input_path, sheet_name=sheet_name)
+        else:
+            df = pd.read_excel(input_path)
+    elif suffix == '.csv':
+        df = pd.read_csv(input_path)
+    elif suffix in ['.tsv', '.txt']:
+        df = pd.read_csv(input_path, sep='\t')
+    else:
+        raise ValueError(f"Unsupported file format: {suffix}")
+    
+    return df
+
+
+def analyze_data(
+    input_path: Path,
+    output_path: Optional[Path] = None,
+    sheet_name: Optional[str] = None,
+    control_cols: Optional[List[str]] = None,
+    exp_cols: Optional[List[str]] = None,
+    desc_col: Optional[str] = None,
+    alpha: float = 0.05,
+    lfc_threshold: float = 1.0,
+    volcano_path: Optional[Path] = None
+) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
+    """
+    Main analysis function: load data, calculate statistics, save results.
+    
+    Args:
+        input_path: Path to input file
+        output_path: Path to output Excel file (auto-generated if None)
+        sheet_name: Sheet name for Excel files
+        control_cols: Control group column names (auto-detect if None)
+        exp_cols: Experimental group column names (auto-detect if None)
+        desc_col: Description column name (auto-detect if None)
+        alpha: Significance threshold
+        lfc_threshold: Log2FC threshold
+        volcano_path: Path to save volcano plot (optional)
+        
+    Returns:
+        Tuple of (source_df, results_df, params)
+    """
+    # Load data
+    source_df = load_data(input_path, sheet_name)
+    
+    # Auto-detect columns if not provided
+    if control_cols is None or exp_cols is None:
+        detected_ctrl, detected_exp, detected_desc = auto_detect_columns(source_df)
+        
+        if control_cols is None:
+            control_cols = detected_ctrl
+            if not control_cols:
+                raise ValueError("Could not auto-detect control columns. Please specify with --control")
+        
+        if exp_cols is None:
+            exp_cols = detected_exp
+            if not exp_cols:
+                raise ValueError("Could not auto-detect experimental columns. Please specify with --exp")
+        
+        if desc_col is None:
+            desc_col = detected_desc
+    
+    # Validate columns exist
+    missing_cols = []
+    for col in control_cols + exp_cols:
+        if col not in source_df.columns:
+            missing_cols.append(col)
+    
+    if missing_cols:
+        raise ValueError(f"Columns not found in data: {missing_cols}")
+    
+    # Calculate statistics
+    results_df = calculate_statistics(
+        source_df,
+        control_cols,
+        exp_cols,
+        desc_col,
+        alpha,
+        lfc_threshold
+    )
+    
+    # Save parameters
+    params = {
+        'input_file': str(input_path),
+        'sheet_name': sheet_name or 'default',
+        'control_columns': ', '.join(control_cols),
+        'experimental_columns': ', '.join(exp_cols),
+        'description_column': desc_col or 'None',
+        'alpha': alpha,
+        'lfc_threshold': lfc_threshold,
+        'n_total': len(results_df),
+        'n_significant': results_df['significant'].sum(),
+        'n_up': (results_df['direction'] == 'Up').sum(),
+        'n_down': (results_df['direction'] == 'Down').sum(),
+        'n_ns': (results_df['direction'] == 'NS').sum()
+    }
+    
+    # Generate output path if not provided
+    if output_path is None:
+        output_path = input_path.parent / f"{input_path.stem}_stats.xlsx"
+    
+    # Save results
+    save_results_to_excel(source_df, results_df, params, output_path)
+    
+    # Create volcano plot if requested
+    if volcano_path:
+        create_volcano_plot(results_df, alpha, lfc_threshold, volcano_path)
+    
+    return source_df, results_df, params
+

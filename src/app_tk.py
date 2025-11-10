@@ -1,0 +1,748 @@
+"""
+Tkinter GUI for pqstats
+User-friendly interface for statistical analysis
+"""
+
+import sys
+import threading
+from pathlib import Path
+from tkinter import (
+    Tk, Frame, Label, Button, Entry, Listbox, Scrollbar, 
+    StringVar, BooleanVar, DoubleVar, IntVar,
+    filedialog, messagebox, ttk
+)
+from tkinter import LEFT, RIGHT, TOP, BOTTOM, BOTH, X, Y, VERTICAL, HORIZONTAL, END, W, E, N, S
+import webbrowser
+
+import pandas as pd
+import numpy as np
+import matplotlib
+matplotlib.use('TkAgg')
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import matplotlib.pyplot as plt
+
+# Handle module import for both development and packaged environments
+if getattr(sys, 'frozen', False):
+    # Running as packaged executable
+    if hasattr(sys, '_MEIPASS'):
+        sys.path.insert(0, sys._MEIPASS)
+else:
+    # Running as script - add src directory to path
+    sys.path.insert(0, str(Path(__file__).parent))
+
+# Import stats_core
+import stats_core
+from stats_core import (
+    auto_detect_columns,
+    calculate_statistics,
+    save_results_to_excel,
+    create_volcano_plot,
+    load_data
+)
+
+
+class PQStatsGUI:
+    """Main GUI application for pqstats."""
+    
+    def __init__(self, root):
+        """Initialize the GUI."""
+        self.root = root
+        self.root.title("pqstats - FC / p / q 统计分析工具")
+        self.root.geometry("1200x800")
+        
+        # Data variables
+        self.df = None
+        self.results_df = None
+        self.params = {}
+        self.input_file = None
+        self.sheet_name = None
+        
+        # GUI variables
+        self.alpha_var = DoubleVar(value=0.05)
+        self.lfc_var = DoubleVar(value=1.0)
+        self.generate_volcano_var = BooleanVar(value=True)
+        self.status_var = StringVar(value="就绪")
+        
+        # Column selections
+        self.control_cols = []
+        self.exp_cols = []
+        self.desc_col = None
+        
+        # Setup GUI
+        self.setup_gui()
+        
+    def setup_gui(self):
+        """Setup the GUI layout."""
+        # Menu bar
+        menubar = ttk.Frame(self.root)
+        menubar.pack(side=TOP, fill=X, padx=5, pady=5)
+        
+        # Title
+        title_frame = Frame(self.root, bg="#2E86AB")
+        title_frame.pack(side=TOP, fill=X)
+        
+        title_label = Label(
+            title_frame, 
+            text="📊 pqstats: FC / p / q 统计分析工具",
+            font=("Arial", 16, "bold"),
+            bg="#2E86AB",
+            fg="white",
+            pady=10
+        )
+        title_label.pack()
+        
+        # Main container with notebook (tabs)
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=BOTH, expand=True, padx=5, pady=5)
+        
+        # Tab 1: Data Input
+        self.setup_input_tab()
+        
+        # Tab 2: Results
+        self.setup_results_tab()
+        
+        # Status bar
+        status_frame = Frame(self.root, relief="sunken", bd=1)
+        status_frame.pack(side=BOTTOM, fill=X)
+        
+        status_label = Label(
+            status_frame,
+            textvariable=self.status_var,
+            anchor=W,
+            padx=10,
+            pady=5
+        )
+        status_label.pack(fill=X)
+        
+    def setup_input_tab(self):
+        """Setup the data input tab."""
+        input_frame = Frame(self.notebook)
+        self.notebook.add(input_frame, text="1. 数据输入和设置")
+        
+        # Create a canvas with scrollbar
+        canvas = ttk.Frame(input_frame)
+        canvas.pack(fill=BOTH, expand=True)
+        
+        # File selection section
+        file_section = ttk.LabelFrame(canvas, text="文件选择", padding=10)
+        file_section.pack(fill=X, padx=10, pady=5)
+        
+        self.file_label = Label(file_section, text="未选择文件", fg="gray", anchor=W)
+        self.file_label.pack(fill=X, pady=5)
+        
+        btn_frame = Frame(file_section)
+        btn_frame.pack(fill=X)
+        
+        Button(
+            btn_frame,
+            text="📁 选择数据文件",
+            command=self.select_file,
+            bg="#4CAF50",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        # Sheet selection (will be shown when Excel file is loaded)
+        self.sheet_frame = Frame(file_section)
+        self.sheet_label = Label(self.sheet_frame, text="工作表:")
+        self.sheet_var = StringVar()
+        self.sheet_combo = ttk.Combobox(self.sheet_frame, textvariable=self.sheet_var, state="readonly")
+        
+        # Column selection section
+        col_section = ttk.LabelFrame(canvas, text="列选择", padding=10)
+        col_section.pack(fill=BOTH, expand=True, padx=10, pady=5)
+        
+        # Auto-detect button
+        Button(
+            col_section,
+            text="🔍 自动识别列",
+            command=self.auto_detect,
+            bg="#2196F3",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(pady=5)
+        
+        # Column selection lists
+        list_frame = Frame(col_section)
+        list_frame.pack(fill=BOTH, expand=True, pady=5)
+        
+        # Available columns
+        avail_frame = Frame(list_frame)
+        avail_frame.pack(side=LEFT, fill=BOTH, expand=True, padx=5)
+        
+        Label(avail_frame, text="可用列:", font=("Arial", 10, "bold")).pack()
+        
+        avail_scroll = Scrollbar(avail_frame)
+        avail_scroll.pack(side=RIGHT, fill=Y)
+        
+        self.avail_listbox = Listbox(avail_frame, selectmode="multiple", yscrollcommand=avail_scroll.set)
+        self.avail_listbox.pack(fill=BOTH, expand=True)
+        avail_scroll.config(command=self.avail_listbox.yview)
+        
+        # Middle buttons
+        btn_middle = Frame(list_frame)
+        btn_middle.pack(side=LEFT, padx=5)
+        
+        Button(btn_middle, text="→ 对照组", command=self.add_to_control, width=10).pack(pady=5)
+        Button(btn_middle, text="→ 实验组", command=self.add_to_exp, width=10).pack(pady=5)
+        Button(btn_middle, text="← 移除", command=self.remove_from_groups, width=10).pack(pady=5)
+        
+        # Selected columns frame
+        selected_frame = Frame(list_frame)
+        selected_frame.pack(side=LEFT, fill=BOTH, expand=True, padx=5)
+        
+        # Control group
+        ctrl_frame = Frame(selected_frame)
+        ctrl_frame.pack(fill=BOTH, expand=True, pady=2)
+        
+        Label(ctrl_frame, text="对照组:", font=("Arial", 10, "bold"), fg="#D32F2F").pack()
+        
+        ctrl_scroll = Scrollbar(ctrl_frame)
+        ctrl_scroll.pack(side=RIGHT, fill=Y)
+        
+        self.control_listbox = Listbox(ctrl_frame, selectmode="multiple", yscrollcommand=ctrl_scroll.set)
+        self.control_listbox.pack(fill=BOTH, expand=True)
+        ctrl_scroll.config(command=self.control_listbox.yview)
+        
+        # Experimental group
+        exp_frame = Frame(selected_frame)
+        exp_frame.pack(fill=BOTH, expand=True, pady=2)
+        
+        Label(exp_frame, text="实验组:", font=("Arial", 10, "bold"), fg="#1976D2").pack()
+        
+        exp_scroll = Scrollbar(exp_frame)
+        exp_scroll.pack(side=RIGHT, fill=Y)
+        
+        self.exp_listbox = Listbox(exp_frame, selectmode="multiple", yscrollcommand=exp_scroll.set)
+        self.exp_listbox.pack(fill=BOTH, expand=True)
+        exp_scroll.config(command=self.exp_listbox.yview)
+        
+        # Description column
+        desc_frame = Frame(col_section)
+        desc_frame.pack(fill=X, pady=5)
+        
+        Label(desc_frame, text="描述列 (可选):").pack(side=LEFT, padx=5)
+        self.desc_var = StringVar(value="None")
+        self.desc_combo = ttk.Combobox(desc_frame, textvariable=self.desc_var, state="readonly")
+        self.desc_combo.pack(side=LEFT, fill=X, expand=True, padx=5)
+        
+        # Parameters section
+        param_section = ttk.LabelFrame(canvas, text="统计参数", padding=10)
+        param_section.pack(fill=X, padx=10, pady=5)
+        
+        # Alpha
+        alpha_frame = Frame(param_section)
+        alpha_frame.pack(fill=X, pady=5)
+        
+        Label(alpha_frame, text="显著性阈值 (α):").pack(side=LEFT, padx=5)
+        alpha_scale = ttk.Scale(
+            alpha_frame,
+            from_=0.01,
+            to=0.10,
+            orient=HORIZONTAL,
+            variable=self.alpha_var,
+            command=lambda v: self.alpha_label.config(text=f"{float(v):.3f}")
+        )
+        alpha_scale.pack(side=LEFT, fill=X, expand=True, padx=5)
+        self.alpha_label = Label(alpha_frame, text=f"{self.alpha_var.get():.3f}", width=6)
+        self.alpha_label.pack(side=LEFT)
+        
+        # LFC
+        lfc_frame = Frame(param_section)
+        lfc_frame.pack(fill=X, pady=5)
+        
+        Label(lfc_frame, text="log₂FC 阈值:").pack(side=LEFT, padx=5)
+        lfc_scale = ttk.Scale(
+            lfc_frame,
+            from_=0.5,
+            to=2.0,
+            orient=HORIZONTAL,
+            variable=self.lfc_var,
+            command=lambda v: self.lfc_label.config(text=f"{float(v):.2f}")
+        )
+        lfc_scale.pack(side=LEFT, fill=X, expand=True, padx=5)
+        self.lfc_label = Label(lfc_frame, text=f"{self.lfc_var.get():.2f}", width=6)
+        self.lfc_label.pack(side=LEFT)
+        
+        # Volcano plot option
+        ttk.Checkbutton(
+            param_section,
+            text="生成火山图",
+            variable=self.generate_volcano_var
+        ).pack(anchor=W, pady=5)
+        
+        # Analyze button
+        Button(
+            canvas,
+            text="🚀 开始分析",
+            command=self.run_analysis,
+            bg="#FF5722",
+            fg="white",
+            font=("Arial", 12, "bold"),
+            padx=40,
+            pady=10
+        ).pack(pady=10)
+        
+    def setup_results_tab(self):
+        """Setup the results display tab."""
+        results_frame = Frame(self.notebook)
+        self.notebook.add(results_frame, text="2. 分析结果")
+        
+        # Summary section
+        summary_section = ttk.LabelFrame(results_frame, text="统计摘要", padding=10)
+        summary_section.pack(fill=X, padx=10, pady=5)
+        
+        self.summary_text = Label(
+            summary_section,
+            text="等待分析...",
+            justify=LEFT,
+            font=("Courier", 10)
+        )
+        self.summary_text.pack(fill=X)
+        
+        # Results table section
+        table_section = ttk.LabelFrame(results_frame, text="结果表", padding=10)
+        table_section.pack(fill=BOTH, expand=True, padx=10, pady=5)
+        
+        # Add a treeview for results
+        tree_frame = Frame(table_section)
+        tree_frame.pack(fill=BOTH, expand=True)
+        
+        # Scrollbars
+        tree_scroll_y = Scrollbar(tree_frame)
+        tree_scroll_y.pack(side=RIGHT, fill=Y)
+        
+        tree_scroll_x = Scrollbar(tree_frame, orient=HORIZONTAL)
+        tree_scroll_x.pack(side=BOTTOM, fill=X)
+        
+        self.results_tree = ttk.Treeview(
+            tree_frame,
+            yscrollcommand=tree_scroll_y.set,
+            xscrollcommand=tree_scroll_x.set
+        )
+        self.results_tree.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y.config(command=self.results_tree.yview)
+        tree_scroll_x.config(command=self.results_tree.xview)
+        
+        # Download buttons
+        btn_frame = Frame(results_frame)
+        btn_frame.pack(fill=X, padx=10, pady=10)
+        
+        Button(
+            btn_frame,
+            text="💾 保存 Excel 结果",
+            command=self.save_excel,
+            bg="#4CAF50",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        Button(
+            btn_frame,
+            text="💾 保存火山图",
+            command=self.save_volcano,
+            bg="#2196F3",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        Button(
+            btn_frame,
+            text="📊 显示火山图",
+            command=self.show_volcano,
+            bg="#FF9800",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+    def select_file(self):
+        """Open file dialog to select data file."""
+        filename = filedialog.askopenfilename(
+            title="选择数据文件",
+            filetypes=[
+                ("Excel files", "*.xlsx *.xls"),
+                ("CSV files", "*.csv"),
+                ("TSV files", "*.tsv *.txt"),
+                ("All files", "*.*")
+            ]
+        )
+        
+        if filename:
+            self.input_file = Path(filename)
+            self.file_label.config(text=f"文件: {self.input_file.name}", fg="black")
+            self.status_var.set(f"已选择文件: {self.input_file.name}")
+            
+            # Try to load the file
+            try:
+                # Check if Excel file
+                if self.input_file.suffix.lower() in ['.xlsx', '.xls']:
+                    xl_file = pd.ExcelFile(self.input_file)
+                    sheet_names = xl_file.sheet_names
+                    
+                    if len(sheet_names) > 1:
+                        # Show sheet selector
+                        self.sheet_combo['values'] = sheet_names
+                        self.sheet_combo.current(0)
+                        self.sheet_label.pack(side=LEFT, padx=5)
+                        self.sheet_combo.pack(side=LEFT, fill=X, expand=True, padx=5)
+                        self.sheet_frame.pack(fill=X, pady=5)
+                        self.sheet_name = sheet_names[0]
+                    else:
+                        self.sheet_name = sheet_names[0]
+                        self.sheet_frame.pack_forget()
+                    
+                    # Load data
+                    self.df = load_data(self.input_file, self.sheet_name)
+                else:
+                    # Load non-Excel file
+                    self.df = load_data(self.input_file)
+                    self.sheet_frame.pack_forget()
+                
+                # Update column lists
+                self.update_column_lists()
+                self.status_var.set(f"成功加载: {len(self.df)} 行, {len(self.df.columns)} 列")
+                
+            except Exception as e:
+                messagebox.showerror("错误", f"加载文件失败:\n{str(e)}")
+                self.status_var.set("加载文件失败")
+                
+    def update_column_lists(self):
+        """Update the available columns list."""
+        if self.df is None:
+            return
+        
+        # Clear existing
+        self.avail_listbox.delete(0, END)
+        self.control_listbox.delete(0, END)
+        self.exp_listbox.delete(0, END)
+        
+        # Add columns to available list
+        for col in self.df.columns:
+            self.avail_listbox.insert(END, col)
+        
+        # Update description combo
+        desc_options = ["None"] + list(self.df.columns)
+        self.desc_combo['values'] = desc_options
+        self.desc_combo.current(0)
+        
+    def auto_detect(self):
+        """Auto-detect control and experimental columns."""
+        if self.df is None:
+            messagebox.showwarning("警告", "请先选择数据文件")
+            return
+        
+        try:
+            detected_ctrl, detected_exp, detected_desc = auto_detect_columns(self.df)
+            
+            if not detected_ctrl or not detected_exp:
+                messagebox.showinfo("提示", "未能自动识别列名，请手动选择")
+                return
+            
+            # Clear current selections
+            self.control_listbox.delete(0, END)
+            self.exp_listbox.delete(0, END)
+            
+            # Add detected columns
+            for col in detected_ctrl:
+                self.control_listbox.insert(END, col)
+                # Remove from available
+                for i in range(self.avail_listbox.size()):
+                    if self.avail_listbox.get(i) == col:
+                        self.avail_listbox.delete(i)
+                        break
+            
+            for col in detected_exp:
+                self.exp_listbox.insert(END, col)
+                # Remove from available
+                for i in range(self.avail_listbox.size()):
+                    if self.avail_listbox.get(i) == col:
+                        self.avail_listbox.delete(i)
+                        break
+            
+            # Set description column if detected
+            if detected_desc:
+                desc_options = list(self.desc_combo['values'])
+                if detected_desc in desc_options:
+                    self.desc_combo.current(desc_options.index(detected_desc))
+            
+            self.status_var.set("成功自动识别列名")
+            messagebox.showinfo("成功", f"成功识别:\n对照组: {len(detected_ctrl)} 列\n实验组: {len(detected_exp)} 列")
+            
+        except Exception as e:
+            messagebox.showerror("错误", f"自动识别失败:\n{str(e)}")
+            
+    def add_to_control(self):
+        """Add selected columns to control group."""
+        selected = self.avail_listbox.curselection()
+        for idx in reversed(selected):
+            col = self.avail_listbox.get(idx)
+            self.control_listbox.insert(END, col)
+            self.avail_listbox.delete(idx)
+            
+    def add_to_exp(self):
+        """Add selected columns to experimental group."""
+        selected = self.avail_listbox.curselection()
+        for idx in reversed(selected):
+            col = self.avail_listbox.get(idx)
+            self.exp_listbox.insert(END, col)
+            self.avail_listbox.delete(idx)
+            
+    def remove_from_groups(self):
+        """Remove selected columns from groups back to available."""
+        # From control
+        selected = self.control_listbox.curselection()
+        for idx in reversed(selected):
+            col = self.control_listbox.get(idx)
+            self.avail_listbox.insert(END, col)
+            self.control_listbox.delete(idx)
+        
+        # From experimental
+        selected = self.exp_listbox.curselection()
+        for idx in reversed(selected):
+            col = self.exp_listbox.get(idx)
+            self.avail_listbox.insert(END, col)
+            self.exp_listbox.delete(idx)
+            
+    def run_analysis(self):
+        """Run the statistical analysis."""
+        # Validate inputs
+        if self.df is None:
+            messagebox.showwarning("警告", "请先选择数据文件")
+            return
+        
+        # Get column selections
+        control_cols = [self.control_listbox.get(i) for i in range(self.control_listbox.size())]
+        exp_cols = [self.exp_listbox.get(i) for i in range(self.exp_listbox.size())]
+        
+        if not control_cols or not exp_cols:
+            messagebox.showwarning("警告", "请选择对照组和实验组列")
+            return
+        
+        if len(control_cols) < 2 or len(exp_cols) < 2:
+            messagebox.showwarning("警告", "每组至少需要 2 个重复样本")
+            return
+        
+        # Get description column
+        desc_col = self.desc_var.get()
+        if desc_col == "None":
+            desc_col = None
+        
+        # Get parameters
+        alpha = self.alpha_var.get()
+        lfc_threshold = self.lfc_var.get()
+        
+        # Run analysis in separate thread to avoid freezing GUI
+        def analyze():
+            try:
+                self.status_var.set("正在计算统计量...")
+                
+                # Calculate statistics
+                self.results_df = calculate_statistics(
+                    self.df,
+                    control_cols,
+                    exp_cols,
+                    desc_col,
+                    alpha,
+                    lfc_threshold
+                )
+                
+                # Store parameters
+                self.params = {
+                    'input_file': str(self.input_file),
+                    'sheet_name': self.sheet_name or 'default',
+                    'control_columns': ', '.join(control_cols),
+                    'experimental_columns': ', '.join(exp_cols),
+                    'description_column': desc_col or 'None',
+                    'alpha': alpha,
+                    'lfc_threshold': lfc_threshold,
+                    'n_total': len(self.results_df),
+                    'n_significant': self.results_df['significant'].sum(),
+                    'n_up': (self.results_df['direction'] == 'Up').sum(),
+                    'n_down': (self.results_df['direction'] == 'Down').sum(),
+                    'n_ns': (self.results_df['direction'] == 'NS').sum()
+                }
+                
+                # Update GUI
+                self.root.after(0, self.display_results)
+                
+            except Exception as e:
+                self.root.after(0, lambda: messagebox.showerror("错误", f"分析失败:\n{str(e)}"))
+                self.root.after(0, lambda: self.status_var.set("分析失败"))
+        
+        # Start analysis thread
+        threading.Thread(target=analyze, daemon=True).start()
+        
+    def display_results(self):
+        """Display analysis results."""
+        # Switch to results tab
+        self.notebook.select(1)
+        
+        # Update summary
+        summary = f"""
+总数: {self.params['n_total']}
+显著: {self.params['n_significant']}
+  上调: {self.params['n_up']}
+  下调: {self.params['n_down']}
+  不显著: {self.params['n_ns']}
+
+参数:
+  α = {self.params['alpha']}
+  log₂FC 阈值 = {self.params['lfc_threshold']}
+        """
+        self.summary_text.config(text=summary.strip())
+        
+        # Update results table
+        self.update_results_tree()
+        
+        self.status_var.set("分析完成！")
+        messagebox.showinfo("成功", "分析完成！\n请查看结果标签页")
+        
+    def update_results_tree(self):
+        """Update the results treeview."""
+        # Clear existing
+        self.results_tree.delete(*self.results_tree.get_children())
+        
+        # Setup columns
+        display_cols = ['对照组均值', '实验组均值', 'fc', 'log2fc', 'p_value', 'q_value', 'significant', 'direction']
+        available_cols = [col for col in display_cols if col in self.results_df.columns]
+        
+        # Add description column if available
+        if self.params['description_column'] != 'None' and self.params['description_column'] in self.results_df.columns:
+            available_cols = [self.params['description_column']] + available_cols
+        
+        self.results_tree['columns'] = available_cols
+        self.results_tree['show'] = 'headings'
+        
+        # Configure columns
+        for col in available_cols:
+            self.results_tree.heading(col, text=col)
+            if col in ['p_value', 'q_value']:
+                self.results_tree.column(col, width=100)
+            else:
+                self.results_tree.column(col, width=80)
+        
+        # Add data (first 1000 rows to avoid slowdown)
+        for idx, row in self.results_df.head(1000).iterrows():
+            values = []
+            for col in available_cols:
+                val = row[col]
+                if pd.isna(val):
+                    values.append('NaN')
+                elif col in ['p_value', 'q_value']:
+                    values.append(f'{val:.4e}')
+                elif col in ['对照组均值', '实验组均值', 'fc', 'log2fc']:
+                    values.append(f'{val:.4f}')
+                else:
+                    values.append(str(val))
+            self.results_tree.insert('', END, values=values)
+        
+        if len(self.results_df) > 1000:
+            self.status_var.set(f"显示前 1000 行 / 共 {len(self.results_df)} 行")
+            
+    def save_excel(self):
+        """Save results to Excel file."""
+        if self.results_df is None:
+            messagebox.showwarning("警告", "没有可保存的结果")
+            return
+        
+        filename = filedialog.asksaveasfilename(
+            title="保存 Excel 结果",
+            defaultextension=".xlsx",
+            filetypes=[("Excel files", "*.xlsx")]
+        )
+        
+        if filename:
+            try:
+                output_path = Path(filename)
+                save_results_to_excel(self.df, self.results_df, self.params, output_path)
+                messagebox.showinfo("成功", f"结果已保存到:\n{output_path}")
+                self.status_var.set(f"结果已保存: {output_path.name}")
+            except Exception as e:
+                messagebox.showerror("错误", f"保存失败:\n{str(e)}")
+                
+    def save_volcano(self):
+        """Save volcano plot to file."""
+        if self.results_df is None:
+            messagebox.showwarning("警告", "没有可保存的图表")
+            return
+        
+        filename = filedialog.asksaveasfilename(
+            title="保存火山图",
+            defaultextension=".png",
+            filetypes=[("PNG files", "*.png"), ("PDF files", "*.pdf")]
+        )
+        
+        if filename:
+            try:
+                output_path = Path(filename)
+                create_volcano_plot(
+                    self.results_df,
+                    self.params['alpha'],
+                    self.params['lfc_threshold'],
+                    output_path,
+                    title="Volcano Plot"
+                )
+                messagebox.showinfo("成功", f"火山图已保存到:\n{output_path}")
+                self.status_var.set(f"火山图已保存: {output_path.name}")
+            except Exception as e:
+                messagebox.showerror("错误", f"保存失败:\n{str(e)}")
+                
+    def show_volcano(self):
+        """Show volcano plot in new window."""
+        if self.results_df is None:
+            messagebox.showwarning("警告", "没有可显示的图表")
+            return
+        
+        try:
+            # Create new window
+            plot_window = Tk()
+            plot_window.title("火山图 - Volcano Plot")
+            plot_window.geometry("900x700")
+            
+            # Create figure
+            fig = create_volcano_plot(
+                self.results_df,
+                self.params['alpha'],
+                self.params['lfc_threshold'],
+                title="Volcano Plot: Differential Expression Analysis"
+            )
+            
+            # Embed in tkinter window
+            canvas = FigureCanvasTkAgg(fig, master=plot_window)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill=BOTH, expand=True)
+            
+            # Add close button
+            Button(
+                plot_window,
+                text="关闭",
+                command=plot_window.destroy,
+                padx=20,
+                pady=5
+            ).pack(pady=10)
+            
+        except Exception as e:
+            messagebox.showerror("错误", f"显示图表失败:\n{str(e)}")
+
+
+def main():
+    """Main entry point for the GUI application."""
+    root = Tk()
+    app = PQStatsGUI(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()
+
