@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 from tkinter import (
-    Tk, Frame, Label, Button, Entry, Listbox, Scrollbar, 
+    Tk, Frame, Label, Button, Entry, Listbox, Scrollbar, Canvas,
     StringVar, BooleanVar, DoubleVar, IntVar,
     filedialog, messagebox, ttk
 )
@@ -48,7 +48,26 @@ class PQStatsGUI:
         """Initialize the GUI."""
         self.root = root
         self.root.title("pqstats - FC / p / q 统计分析工具")
-        self.root.geometry("1200x800")
+        
+        # Set minimum window size and make it resizable
+        self.root.minsize(900, 600)
+        
+        # Get screen dimensions
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        
+        # Set window size to 80% of screen size
+        window_width = int(screen_width * 0.8)
+        window_height = int(screen_height * 0.8)
+        
+        # Calculate position to center window
+        x = (screen_width - window_width) // 2
+        y = (screen_height - window_height) // 2
+        
+        self.root.geometry(f"{window_width}x{window_height}+{x}+{y}")
+        
+        # Handle window close event
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
         
         # Data variables
         self.df = None
@@ -119,9 +138,52 @@ class PQStatsGUI:
         input_frame = Frame(self.notebook)
         self.notebook.add(input_frame, text="1. 数据输入和设置")
         
-        # Create a canvas with scrollbar
-        canvas = ttk.Frame(input_frame)
-        canvas.pack(fill=BOTH, expand=True)
+        # Create a canvas with scrollbar for scrolling support
+        canvas_widget = Canvas(input_frame, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(input_frame, orient=VERTICAL, command=canvas_widget.yview)
+        scrollable_frame = Frame(canvas_widget)
+        
+        # Store canvas widget and scrollable frame for later use
+        self.input_canvas = canvas_widget
+        self.input_scrollable_frame = scrollable_frame
+        
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas_widget.configure(scrollregion=canvas_widget.bbox("all"))
+        )
+        
+        # Create window and configure it to expand with canvas width
+        canvas_window = canvas_widget.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        
+        # Make scrollable_frame expand to canvas width
+        def on_canvas_configure(event):
+            # Set the width of the scrollable_frame to match canvas width
+            canvas_width = event.width
+            canvas_widget.itemconfig(canvas_window, width=canvas_width)
+        
+        canvas_widget.bind("<Configure>", on_canvas_configure)
+        canvas_widget.configure(yscrollcommand=scrollbar.set)
+        
+        # Pack scrollbar and canvas
+        scrollbar.pack(side=RIGHT, fill=Y)
+        canvas_widget.pack(side=LEFT, fill=BOTH, expand=True)
+        
+        # Enable mouse wheel scrolling
+        def on_mousewheel(event):
+            canvas_widget.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        
+        # Bind mousewheel only when mouse is over the canvas
+        def bind_mousewheel(event):
+            canvas_widget.bind_all("<MouseWheel>", on_mousewheel)
+        
+        def unbind_mousewheel(event):
+            canvas_widget.unbind_all("<MouseWheel>")
+        
+        canvas_widget.bind("<Enter>", bind_mousewheel)
+        canvas_widget.bind("<Leave>", unbind_mousewheel)
+        
+        # Use scrollable_frame as the main container
+        canvas = scrollable_frame
         
         # File selection section
         file_section = ttk.LabelFrame(canvas, text="文件选择", padding=10)
@@ -304,30 +366,82 @@ class PQStatsGUI:
         )
         self.summary_text.pack(fill=X)
         
-        # Results table section
+        # Results table section with sub-tabs
         table_section = ttk.LabelFrame(results_frame, text="结果表", padding=10)
         table_section.pack(fill=BOTH, expand=True, padx=10, pady=5)
         
-        # Add a treeview for results
-        tree_frame = Frame(table_section)
-        tree_frame.pack(fill=BOTH, expand=True)
+        # Create sub-notebook for different views
+        self.results_notebook = ttk.Notebook(table_section)
+        self.results_notebook.pack(fill=BOTH, expand=True)
         
-        # Scrollbars
-        tree_scroll_y = Scrollbar(tree_frame)
-        tree_scroll_y.pack(side=RIGHT, fill=Y)
+        # Tab 1: All Results
+        all_results_frame = Frame(self.results_notebook)
+        self.results_notebook.add(all_results_frame, text="全部结果")
         
-        tree_scroll_x = Scrollbar(tree_frame, orient=HORIZONTAL)
-        tree_scroll_x.pack(side=BOTTOM, fill=X)
+        tree_frame_all = Frame(all_results_frame)
+        tree_frame_all.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y_all = Scrollbar(tree_frame_all)
+        tree_scroll_y_all.pack(side=RIGHT, fill=Y)
+        
+        tree_scroll_x_all = Scrollbar(tree_frame_all, orient=HORIZONTAL)
+        tree_scroll_x_all.pack(side=BOTTOM, fill=X)
         
         self.results_tree = ttk.Treeview(
-            tree_frame,
-            yscrollcommand=tree_scroll_y.set,
-            xscrollcommand=tree_scroll_x.set
+            tree_frame_all,
+            yscrollcommand=tree_scroll_y_all.set,
+            xscrollcommand=tree_scroll_x_all.set
         )
         self.results_tree.pack(fill=BOTH, expand=True)
         
-        tree_scroll_y.config(command=self.results_tree.yview)
-        tree_scroll_x.config(command=self.results_tree.xview)
+        tree_scroll_y_all.config(command=self.results_tree.yview)
+        tree_scroll_x_all.config(command=self.results_tree.xview)
+        
+        # Tab 2: Up-regulated
+        up_frame = Frame(self.results_notebook)
+        self.results_notebook.add(up_frame, text="上调蛋白 (Up)")
+        
+        tree_frame_up = Frame(up_frame)
+        tree_frame_up.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y_up = Scrollbar(tree_frame_up)
+        tree_scroll_y_up.pack(side=RIGHT, fill=Y)
+        
+        tree_scroll_x_up = Scrollbar(tree_frame_up, orient=HORIZONTAL)
+        tree_scroll_x_up.pack(side=BOTTOM, fill=X)
+        
+        self.up_tree = ttk.Treeview(
+            tree_frame_up,
+            yscrollcommand=tree_scroll_y_up.set,
+            xscrollcommand=tree_scroll_x_up.set
+        )
+        self.up_tree.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y_up.config(command=self.up_tree.yview)
+        tree_scroll_x_up.config(command=self.up_tree.xview)
+        
+        # Tab 3: Down-regulated
+        down_frame = Frame(self.results_notebook)
+        self.results_notebook.add(down_frame, text="下调蛋白 (Down)")
+        
+        tree_frame_down = Frame(down_frame)
+        tree_frame_down.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y_down = Scrollbar(tree_frame_down)
+        tree_scroll_y_down.pack(side=RIGHT, fill=Y)
+        
+        tree_scroll_x_down = Scrollbar(tree_frame_down, orient=HORIZONTAL)
+        tree_scroll_x_down.pack(side=BOTTOM, fill=X)
+        
+        self.down_tree = ttk.Treeview(
+            tree_frame_down,
+            yscrollcommand=tree_scroll_y_down.set,
+            xscrollcommand=tree_scroll_x_down.set
+        )
+        self.down_tree.pack(fill=BOTH, expand=True)
+        
+        tree_scroll_y_down.config(command=self.down_tree.yview)
+        tree_scroll_x_down.config(command=self.down_tree.xview)
         
         # Download buttons
         btn_frame = Frame(results_frame)
@@ -610,32 +724,68 @@ class PQStatsGUI:
         
     def update_results_tree(self):
         """Update the results treeview."""
-        # Clear existing
-        self.results_tree.delete(*self.results_tree.get_children())
+        # Get the first column from source data (protein name)
+        first_col_name = self.df.columns[0] if len(self.df.columns) > 0 else None
         
-        # Setup columns
+        # Prepare merged dataframe with protein names
+        merged_df = self.results_df.copy()
+        if first_col_name and first_col_name not in merged_df.columns:
+            merged_df.insert(0, first_col_name, self.df[first_col_name])
+        
+        # Setup columns for display
         display_cols = ['对照组均值', '实验组均值', 'fc', 'log2fc', 'p_value', 'q_value', 'significant', 'direction']
-        available_cols = [col for col in display_cols if col in self.results_df.columns]
+        available_cols = [col for col in display_cols if col in merged_df.columns]
         
-        # Add description column if available
-        if self.params['description_column'] != 'None' and self.params['description_column'] in self.results_df.columns:
+        # Add first column (protein name) if available
+        if first_col_name and first_col_name in merged_df.columns:
+            available_cols = [first_col_name] + available_cols
+        # Add description column if different from first column
+        elif self.params['description_column'] != 'None' and self.params['description_column'] in merged_df.columns:
             available_cols = [self.params['description_column']] + available_cols
         
-        self.results_tree['columns'] = available_cols
-        self.results_tree['show'] = 'headings'
+        # Update All Results view
+        self._populate_tree(self.results_tree, merged_df, available_cols, max_rows=1000)
+        
+        # Update Up-regulated view
+        up_df = merged_df[merged_df['direction'] == 'Up'].copy()
+        up_df = up_df.sort_values(by=['q_value', 'log2fc'], ascending=[True, False])
+        self._populate_tree(self.up_tree, up_df, available_cols, max_rows=None)
+        
+        # Update Down-regulated view
+        down_df = merged_df[merged_df['direction'] == 'Down'].copy()
+        down_df = down_df.sort_values(by=['q_value', 'log2fc'], ascending=[True, True])
+        self._populate_tree(self.down_tree, down_df, available_cols, max_rows=None)
+        
+        # Update status
+        if len(self.results_df) > 1000:
+            self.status_var.set(f"全部结果显示前 1000 行 / 共 {len(self.results_df)} 行 | 上调: {len(up_df)} | 下调: {len(down_df)}")
+        else:
+            self.status_var.set(f"全部结果: {len(self.results_df)} 行 | 上调: {len(up_df)} | 下调: {len(down_df)}")
+    
+    def _populate_tree(self, tree, df, columns, max_rows=None):
+        """Helper function to populate a treeview with data."""
+        # Clear existing
+        tree.delete(*tree.get_children())
+        
+        # Setup columns
+        tree['columns'] = columns
+        tree['show'] = 'headings'
         
         # Configure columns
-        for col in available_cols:
-            self.results_tree.heading(col, text=col)
+        for col in columns:
+            tree.heading(col, text=col)
             if col in ['p_value', 'q_value']:
-                self.results_tree.column(col, width=100)
+                tree.column(col, width=100)
+            elif col in ['对照组均值', '实验组均值', 'fc', 'log2fc']:
+                tree.column(col, width=100)
             else:
-                self.results_tree.column(col, width=80)
+                tree.column(col, width=150)
         
-        # Add data (first 1000 rows to avoid slowdown)
-        for idx, row in self.results_df.head(1000).iterrows():
+        # Add data
+        display_df = df.head(max_rows) if max_rows else df
+        for idx, row in display_df.iterrows():
             values = []
-            for col in available_cols:
+            for col in columns:
                 val = row[col]
                 if pd.isna(val):
                     values.append('NaN')
@@ -645,10 +795,7 @@ class PQStatsGUI:
                     values.append(f'{val:.4f}')
                 else:
                     values.append(str(val))
-            self.results_tree.insert('', END, values=values)
-        
-        if len(self.results_df) > 1000:
-            self.status_var.set(f"显示前 1000 行 / 共 {len(self.results_df)} 行")
+            tree.insert('', END, values=values)
             
     def save_excel(self):
         """Save results to Excel file."""
@@ -734,6 +881,21 @@ class PQStatsGUI:
             
         except Exception as e:
             messagebox.showerror("错误", f"显示图表失败:\n{str(e)}")
+    
+    def on_closing(self):
+        """Handle window close event to ensure clean exit."""
+        try:
+            # Close any matplotlib figures
+            plt.close('all')
+            
+            # Destroy the root window
+            self.root.destroy()
+            
+            # Force exit the program
+            sys.exit(0)
+        except Exception:
+            # If anything fails, force exit anyway
+            sys.exit(0)
 
 
 def main():

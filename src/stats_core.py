@@ -226,7 +226,7 @@ def save_results_to_excel(
     output_path: Path
 ) -> None:
     """
-    Save results to Excel with three sheets: Source, Results, Params.
+    Save results to Excel with four sheets: Results, Source, Up-regulated, Down-regulated.
     
     Args:
         source_df: Original input data
@@ -235,13 +235,44 @@ def save_results_to_excel(
         output_path: Output file path
     """
     with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
-        # Source data
-        source_df.to_excel(writer, sheet_name='Source', index=False)
-        
-        # Results
+        # Sheet 1: Results (算好的数据)
         results_df.to_excel(writer, sheet_name='Results', index=False)
         
-        # Parameters
+        # Sheet 2: Source (原始数据)
+        source_df.to_excel(writer, sheet_name='Source', index=False)
+        
+        # Get the first column name from source data (protein name/description)
+        first_col_name = source_df.columns[0] if len(source_df.columns) > 0 else None
+        
+        # Prepare data with protein names from source
+        # Merge results with the first column of source data
+        if first_col_name:
+            merged_df = results_df.copy()
+            # Add the first column from source if it's not already in results
+            if first_col_name not in merged_df.columns:
+                merged_df.insert(0, first_col_name, source_df[first_col_name])
+        else:
+            merged_df = results_df.copy()
+        
+        # Sheet 3: Up-regulated proteins (上调的蛋白，按显著性排序)
+        up_regulated = merged_df[merged_df['direction'] == 'Up'].copy()
+        # Sort by q-value (ascending, most significant first), then by log2fc (descending)
+        up_regulated = up_regulated.sort_values(
+            by=['q_value', 'log2fc'], 
+            ascending=[True, False]
+        )
+        up_regulated.to_excel(writer, sheet_name='Up-regulated', index=False)
+        
+        # Sheet 4: Down-regulated proteins (下调的蛋白，按显著性排序)
+        down_regulated = merged_df[merged_df['direction'] == 'Down'].copy()
+        # Sort by q-value (ascending, most significant first), then by log2fc (ascending, most negative first)
+        down_regulated = down_regulated.sort_values(
+            by=['q_value', 'log2fc'], 
+            ascending=[True, True]
+        )
+        down_regulated.to_excel(writer, sheet_name='Down-regulated', index=False)
+        
+        # Sheet 5: Parameters (保留参数页面)
         params_df = pd.DataFrame([
             {'Parameter': k, 'Value': str(v)} for k, v in params.items()
         ])
