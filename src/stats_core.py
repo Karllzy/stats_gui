@@ -284,7 +284,13 @@ def create_volcano_plot(
     alpha: float = 0.05,
     lfc_threshold: float = 1.0,
     output_path: Optional[Path] = None,
-    title: str = "Volcano Plot"
+    title: str = "Volcano Plot",
+    top_n_labels: int = 0,
+    label_groups: Optional[List[Dict[str, Any]]] = None,
+    manual_labels: Optional[List[str]] = None,
+    label_font_size: int = 8,
+    label_style: str = "数字图例",
+    desc_col: Optional[str] = None
 ) -> plt.Figure:
     """
     Create volcano plot: log2FC vs -log10(q-value).
@@ -295,6 +301,12 @@ def create_volcano_plot(
         lfc_threshold: Log2FC threshold
         output_path: Optional path to save the plot
         title: Plot title
+        top_n_labels: Number of top significant points to label (0 = no auto labeling, deprecated)
+        label_groups: List of label group configurations with 'criterion', 'order', and 'count'
+        manual_labels: List of protein/gene names to manually label
+        label_font_size: Font size for labels
+        label_style: Label style, either '数字图例' (numbered legend) or '直线引出' (line callout)
+        desc_col: Column name containing protein/gene names for labeling
         
     Returns:
         Matplotlib figure
@@ -306,8 +318,8 @@ def create_volcano_plot(
     # Remove infinite and NaN values for plotting
     plot_data = plot_data[np.isfinite(plot_data['log2fc']) & np.isfinite(plot_data['-log10(q)'])]
     
-    # Create figure
-    fig, ax = plt.subplots(figsize=(10, 8))
+    # Create figure - wider to accommodate legend
+    fig, ax = plt.subplots(figsize=(14, 8))
     
     # Color by direction
     colors = []
@@ -351,8 +363,195 @@ def create_volcano_plot(
     # Grid
     ax.grid(True, alpha=0.3, linestyle=':')
     
-    # Tight layout
-    plt.tight_layout()
+    # Add labels if requested
+    points_to_label = []
+    texts = []  # Store text objects for overlap prevention
+    
+    # Process label groups (new method)
+    if label_groups and desc_col and desc_col in plot_data.columns:
+        for group in label_groups:
+            criterion = group.get('criterion', '综合得分')
+            order = group.get('order', '最小')
+            count = group.get('count', 0)
+            
+            if count <= 0:
+                continue
+            
+            # Filter to only finite values
+            valid_data = plot_data[
+                np.isfinite(plot_data['log2fc']) & 
+                np.isfinite(plot_data['-log10(q)']) &
+                plot_data[desc_col].notna()
+            ].copy()
+            
+            if len(valid_data) == 0:
+                continue
+            
+            # Calculate score based on criterion
+            if criterion == '综合得分':
+                valid_data['_score'] = valid_data['-log10(q)'] * np.abs(valid_data['log2fc'])
+            elif criterion == 'q值':
+                valid_data['_score'] = valid_data['q_value']
+            elif criterion == 'p值':
+                valid_data['_score'] = valid_data['p_value']
+            else:
+                continue
+            
+            # Remove NaN scores
+            valid_data = valid_data[np.isfinite(valid_data['_score'])]
+            
+            if len(valid_data) == 0:
+                continue
+            
+            # Select top/bottom N based on order
+            if order == '最小':
+                selected = valid_data.nsmallest(min(count, len(valid_data)), '_score')
+            else:  # 最大
+                selected = valid_data.nlargest(min(count, len(valid_data)), '_score')
+            
+            points_to_label.append(selected)
+    
+    # Backward compatibility: support old top_n_labels parameter
+    elif top_n_labels > 0 and desc_col and desc_col in plot_data.columns:
+        # Filter significant points and calculate composite score
+        significant_data = plot_data[plot_data['significant'] == True].copy()
+        if len(significant_data) > 0:
+            # Composite score: -log10(q) * |log2FC|
+            significant_data['score'] = significant_data['-log10(q)'] * np.abs(significant_data['log2fc'])
+            # Get top N by score
+            top_points = significant_data.nlargest(min(top_n_labels, len(significant_data)), 'score')
+            points_to_label.append(top_points)
+    
+    # Manual labels
+    if manual_labels and desc_col and desc_col in plot_data.columns:
+        # Find rows matching manual labels (case-insensitive partial match)
+        manual_points = []
+        for label in manual_labels:
+            if label.strip():  # Skip empty strings
+                # Case-insensitive partial match
+                mask = plot_data[desc_col].astype(str).str.contains(label.strip(), case=False, na=False)
+                matched = plot_data[mask]
+                if len(matched) > 0:
+                    manual_points.append(matched)
+        
+        if manual_points:
+            manual_df = pd.concat(manual_points, ignore_index=False)
+            points_to_label.append(manual_df)
+    
+    # Apply labels based on style
+    if points_to_label:
+        # Combine all points to label and remove duplicates
+        all_labels = pd.concat(points_to_label, ignore_index=False)
+        all_labels = all_labels[~all_labels.index.duplicated(keep='first')]
+        
+        if label_style == "数字图例":
+            # Style 1: Numbered markers with legend on the right
+            label_list = []
+            for i, (idx, row) in enumerate(all_labels.iterrows(), 1):
+                if pd.notna(row[desc_col]) and pd.notna(row['log2fc']) and pd.notna(row['-log10(q)']):
+                    # Plot numbered marker
+                    ax.scatter(
+                        row['log2fc'], 
+                        row['-log10(q)'],
+                        s=100,
+                        c='yellow',
+                        edgecolors='black',
+                        linewidths=1.5,
+                        zorder=5,
+                        marker='o'
+                    )
+                    # Add number text on the marker
+                    ax.text(
+                        row['log2fc'],
+                        row['-log10(q)'],
+                        str(i),
+                        fontsize=label_font_size,
+                        fontweight='bold',
+                        ha='center',
+                        va='center',
+                        zorder=6
+                    )
+                    # Store protein name for legend
+                    protein_name = str(row[desc_col])
+                    # Truncate long names
+                    if len(protein_name) > 60:
+                        protein_name = protein_name[:57] + '...'
+                    label_list.append(f"{i}. {protein_name}")
+            
+            # Add legend for labeled points
+            if label_list:
+                # Create a text box for the legend
+                legend_text = '\n'.join(label_list)
+                
+                # Position the legend box outside the plot area
+                ax.text(
+                    1.02, 0.98,
+                    'Labeled Points:\n' + legend_text,
+                    transform=ax.transAxes,
+                    fontsize=max(6, label_font_size - 2),
+                    verticalalignment='top',
+                    bbox=dict(boxstyle='round,pad=0.5', facecolor='wheat', alpha=0.8, edgecolor='black'),
+                    family='monospace'
+                )
+        
+        else:  # label_style == "直线引出"
+            # Style 2: Elbow line callouts with text labels positioned to the right
+            # Determine text position on the right side
+            xlim = ax.get_xlim()
+            ylim = ax.get_ylim()
+            
+            # Calculate vertical spacing for labels
+            y_range = ylim[1] - ylim[0]
+            n_labels = len(all_labels)
+            
+            # Position labels vertically spaced on the right side
+            label_positions = []
+            if n_labels > 0:
+                # Calculate evenly spaced y positions
+                y_spacing = y_range * 0.8 / max(n_labels, 1)
+                y_start = ylim[0] + y_range * 0.1
+                
+                # Sort labels by their original y position for better visual flow
+                sorted_labels = all_labels.sort_values(by='-log10(q)', ascending=False)
+                
+                for i, (idx, row) in enumerate(sorted_labels.iterrows()):
+                    if pd.notna(row[desc_col]) and pd.notna(row['log2fc']) and pd.notna(row['-log10(q)']):
+                        protein_name = str(row[desc_col])
+                        # Truncate long names
+                        if len(protein_name) > 45:
+                            protein_name = protein_name[:42] + '...'
+                        
+                        # Position text on the right side
+                        text_x = xlim[1] + (xlim[1] - xlim[0]) * 0.02  # Slightly outside plot area
+                        text_y = y_start + i * y_spacing
+                        
+                        # Add annotation with elbow connection
+                        ax.annotate(
+                            protein_name,
+                            xy=(row['log2fc'], row['-log10(q)']),
+                            xytext=(text_x, text_y),
+                            fontsize=label_font_size,
+                            bbox=dict(boxstyle='round,pad=0.3', fc='white', alpha=0.85, edgecolor='gray', linewidth=0.8),
+                            arrowprops=dict(
+                                arrowstyle='-',
+                                connectionstyle='angle,angleA=0,angleB=90,rad=0',
+                                lw=1.2,
+                                color='gray',
+                                alpha=0.7
+                            ),
+                            ha='left',
+                            va='center',
+                            zorder=5
+                        )
+                
+                # Extend x-axis slightly to make room for labels
+                ax.set_xlim(xlim[0], xlim[1] + (xlim[1] - xlim[0]) * 0.35)
+    
+    # Adjust layout based on label style
+    if points_to_label and label_style == "数字图例":
+        plt.subplots_adjust(right=0.72)  # Leave space for legend on the right
+    else:
+        plt.tight_layout()
     
     # Save if path provided
     if output_path:

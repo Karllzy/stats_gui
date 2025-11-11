@@ -83,6 +83,23 @@ class PQStatsGUI:
         self.generate_volcano_var = BooleanVar(value=True)
         self.status_var = StringVar(value="就绪")
         
+        # Volcano plot labeling options - Group 1
+        self.label_group1_criterion_var = StringVar(value="综合得分")
+        self.label_group1_order_var = StringVar(value="最小")
+        self.label_group1_count_var = IntVar(value=0)
+        
+        # Volcano plot labeling options - Group 2
+        self.label_group2_criterion_var = StringVar(value="q值")
+        self.label_group2_order_var = StringVar(value="最小")
+        self.label_group2_count_var = IntVar(value=0)
+        
+        # Label style choice
+        self.label_style_var = StringVar(value="数字图例")
+        
+        # Font size and manual labels
+        self.label_font_size_var = IntVar(value=8)
+        self.manual_labels_var = StringVar(value="")
+        
         # Column selections
         self.control_cols = []
         self.exp_cols = []
@@ -337,6 +354,105 @@ class PQStatsGUI:
             text="生成火山图",
             variable=self.generate_volcano_var
         ).pack(anchor=W, pady=5)
+        
+        # Volcano plot labeling options (in a sub-frame)
+        label_section = ttk.LabelFrame(param_section, text="火山图标注选项", padding=10)
+        label_section.pack(fill=X, pady=5)
+        
+        # Label style selection
+        style_frame = Frame(label_section)
+        style_frame.pack(fill=X, pady=5)
+        Label(style_frame, text="标注方式:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        style_combo = ttk.Combobox(
+            style_frame,
+            textvariable=self.label_style_var,
+            values=["数字图例", "直线引出"],
+            state="readonly",
+            width=12
+        )
+        style_combo.pack(side=LEFT, padx=5)
+        Label(style_frame, text="(数字图例：无重叠；直线引出：直接标注)", fg="gray", font=("Arial", 8)).pack(side=LEFT, padx=5)
+        
+        # Label Group 1
+        group1_frame = Frame(label_section)
+        group1_frame.pack(fill=X, pady=3)
+        Label(group1_frame, text="标注组1:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        Label(group1_frame, text="标准:").pack(side=LEFT, padx=2)
+        criterion1_combo = ttk.Combobox(
+            group1_frame, 
+            textvariable=self.label_group1_criterion_var,
+            values=["综合得分", "q值", "p值"],
+            state="readonly",
+            width=10
+        )
+        criterion1_combo.pack(side=LEFT, padx=2)
+        Label(group1_frame, text="排序:").pack(side=LEFT, padx=2)
+        order1_combo = ttk.Combobox(
+            group1_frame,
+            textvariable=self.label_group1_order_var,
+            values=["最小", "最大"],
+            state="readonly",
+            width=8
+        )
+        order1_combo.pack(side=LEFT, padx=2)
+        Label(group1_frame, text="数量:").pack(side=LEFT, padx=2)
+        count1_spinbox = ttk.Spinbox(group1_frame, from_=0, to=50, textvariable=self.label_group1_count_var, width=6)
+        count1_spinbox.pack(side=LEFT, padx=2)
+        
+        # Label Group 2
+        group2_frame = Frame(label_section)
+        group2_frame.pack(fill=X, pady=3)
+        Label(group2_frame, text="标注组2:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        Label(group2_frame, text="标准:").pack(side=LEFT, padx=2)
+        criterion2_combo = ttk.Combobox(
+            group2_frame, 
+            textvariable=self.label_group2_criterion_var,
+            values=["综合得分", "q值", "p值"],
+            state="readonly",
+            width=10
+        )
+        criterion2_combo.pack(side=LEFT, padx=2)
+        Label(group2_frame, text="排序:").pack(side=LEFT, padx=2)
+        order2_combo = ttk.Combobox(
+            group2_frame,
+            textvariable=self.label_group2_order_var,
+            values=["最小", "最大"],
+            state="readonly",
+            width=8
+        )
+        order2_combo.pack(side=LEFT, padx=2)
+        Label(group2_frame, text="数量:").pack(side=LEFT, padx=2)
+        count2_spinbox = ttk.Spinbox(group2_frame, from_=0, to=50, textvariable=self.label_group2_count_var, width=6)
+        count2_spinbox.pack(side=LEFT, padx=2)
+        
+        # Font size
+        fontsize_frame = Frame(label_section)
+        fontsize_frame.pack(fill=X, pady=3)
+        Label(fontsize_frame, text="标注字体大小:").pack(side=LEFT, padx=5)
+        fontsize_scale = ttk.Scale(
+            fontsize_frame,
+            from_=6,
+            to=16,
+            orient=HORIZONTAL,
+            variable=self.label_font_size_var,
+            command=lambda v: self.fontsize_label.config(text=f"{int(float(v))}")
+        )
+        fontsize_scale.pack(side=LEFT, fill=X, expand=True, padx=5)
+        self.fontsize_label = Label(fontsize_frame, text=f"{self.label_font_size_var.get()}", width=4)
+        self.fontsize_label.pack(side=LEFT)
+        
+        # Manual labels (text area)
+        Label(label_section, text="手动标注蛋白名称（每行一个）:").pack(anchor=W, pady=(5, 2))
+        manual_text_frame = Frame(label_section)
+        manual_text_frame.pack(fill=BOTH, expand=True, pady=2)
+        
+        manual_scroll = Scrollbar(manual_text_frame)
+        manual_scroll.pack(side=RIGHT, fill=Y)
+        
+        from tkinter import Text
+        self.manual_labels_text = Text(manual_text_frame, height=3, yscrollcommand=manual_scroll.set)
+        self.manual_labels_text.pack(fill=BOTH, expand=True)
+        manual_scroll.config(command=self.manual_labels_text.yview)
         
         # Analyze button
         Button(
@@ -841,6 +957,44 @@ class PQStatsGUI:
             except Exception as e:
                 messagebox.showerror("错误", f"保存失败:\n{str(e)}")
                 
+    def _get_label_config(self):
+        """Get label configuration for volcano plot."""
+        # Get manual labels from text widget
+        manual_labels_text = self.manual_labels_text.get("1.0", END).strip()
+        manual_labels = [line.strip() for line in manual_labels_text.split('\n') if line.strip()]
+        
+        # Get description column
+        desc_col = self.params.get('description_column')
+        if desc_col == 'None':
+            desc_col = None
+        
+        # Build label groups configuration
+        label_groups = []
+        
+        # Group 1
+        if self.label_group1_count_var.get() > 0:
+            label_groups.append({
+                'criterion': self.label_group1_criterion_var.get(),
+                'order': self.label_group1_order_var.get(),
+                'count': self.label_group1_count_var.get()
+            })
+        
+        # Group 2
+        if self.label_group2_count_var.get() > 0:
+            label_groups.append({
+                'criterion': self.label_group2_criterion_var.get(),
+                'order': self.label_group2_order_var.get(),
+                'count': self.label_group2_count_var.get()
+            })
+        
+        return {
+            'label_groups': label_groups,
+            'manual_labels': manual_labels if manual_labels else None,
+            'label_font_size': self.label_font_size_var.get(),
+            'label_style': self.label_style_var.get(),
+            'desc_col': desc_col
+        }
+    
     def save_volcano(self):
         """Save volcano plot to file."""
         if self.results_df is None:
@@ -856,12 +1010,19 @@ class PQStatsGUI:
         if filename:
             try:
                 output_path = Path(filename)
+                label_config = self._get_label_config()
+                
                 create_volcano_plot(
                     self.results_df,
                     self.params['alpha'],
                     self.params['lfc_threshold'],
                     output_path,
-                    title="Volcano Plot"
+                    title="Volcano Plot",
+                    label_groups=label_config['label_groups'],
+                    manual_labels=label_config['manual_labels'],
+                    label_font_size=label_config['label_font_size'],
+                    label_style=label_config['label_style'],
+                    desc_col=label_config['desc_col']
                 )
                 messagebox.showinfo("成功", f"火山图已保存到:\n{output_path}")
                 self.status_var.set(f"火山图已保存: {output_path.name}")
@@ -880,12 +1041,19 @@ class PQStatsGUI:
             plot_window.title("火山图 - Volcano Plot")
             plot_window.geometry("900x700")
             
+            label_config = self._get_label_config()
+            
             # Create figure
             fig = create_volcano_plot(
                 self.results_df,
                 self.params['alpha'],
                 self.params['lfc_threshold'],
-                title="Volcano Plot: Differential Expression Analysis"
+                title="Volcano Plot: Differential Expression Analysis",
+                label_groups=label_config['label_groups'],
+                manual_labels=label_config['manual_labels'],
+                label_font_size=label_config['label_font_size'],
+                label_style=label_config['label_style'],
+                desc_col=label_config['desc_col']
             )
             
             # Embed in tkinter window
