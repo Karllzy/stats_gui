@@ -37,6 +37,7 @@ from stats_core import (
     calculate_statistics,
     save_results_to_excel,
     create_volcano_plot,
+    create_heatmap,
     load_data
 )
 
@@ -480,6 +481,28 @@ class PQStatsGUI:
             pady=5
         ).pack(side=LEFT, padx=5)
         
+        Button(
+            btn_frame,
+            text="🔥 显示聚类热图",
+            command=self.show_heatmap,
+            bg="#9C27B0",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        Button(
+            btn_frame,
+            text="💾 保存热图",
+            command=self.save_heatmap,
+            bg="#673AB7",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
     def select_file(self):
         """Open file dialog to select data file."""
         filename = filedialog.askopenfilename(
@@ -881,6 +904,193 @@ class PQStatsGUI:
             
         except Exception as e:
             messagebox.showerror("错误", f"显示图表失败:\n{str(e)}")
+    
+    def show_heatmap(self):
+        """Show clustering heatmap in new window."""
+        if self.results_df is None or self.df is None:
+            messagebox.showwarning("警告", "没有可显示的数据")
+            return
+        
+        # Get column selections
+        control_cols = [self.control_listbox.get(i) for i in range(self.control_listbox.size())]
+        exp_cols = [self.exp_listbox.get(i) for i in range(self.exp_listbox.size())]
+        
+        if not control_cols or not exp_cols:
+            messagebox.showwarning("警告", "需要对照组和实验组列信息")
+            return
+        
+        try:
+            # Create new window for heatmap options
+            options_window = Tk()
+            options_window.title("热图设置")
+            options_window.geometry("400x250")
+            
+            # Options frame
+            options_frame = Frame(options_window, padx=20, pady=20)
+            options_frame.pack(fill=BOTH, expand=True)
+            
+            Label(options_frame, text="热图显示设置", font=("Arial", 12, "bold")).pack(pady=10)
+            
+            # Top N proteins
+            topn_frame = Frame(options_frame)
+            topn_frame.pack(fill=X, pady=5)
+            Label(topn_frame, text="显示蛋白质数量:").pack(side=LEFT)
+            topn_var = IntVar(value=50)
+            topn_spinbox = ttk.Spinbox(topn_frame, from_=10, to=200, textvariable=topn_var, width=10)
+            topn_spinbox.pack(side=LEFT, padx=5)
+            
+            # Filter significant
+            filter_var = BooleanVar(value=True)
+            ttk.Checkbutton(
+                options_frame,
+                text="仅显示差异显著的蛋白质",
+                variable=filter_var
+            ).pack(pady=5)
+            
+            # Generate button
+            def generate_heatmap():
+                try:
+                    options_window.destroy()
+                    self.status_var.set("正在生成热图...")
+                    
+                    # Create heatmap
+                    fig = create_heatmap(
+                        self.df,
+                        control_cols,
+                        exp_cols,
+                        self.results_df,
+                        top_n=topn_var.get(),
+                        filter_significant=filter_var.get(),
+                        title="Hierarchical Clustering Heatmap: Protein Expression"
+                    )
+                    
+                    # Create new window to display heatmap
+                    plot_window = Tk()
+                    plot_window.title("聚类热图 - Clustering Heatmap")
+                    plot_window.geometry("1000x800")
+                    
+                    # Embed in tkinter window
+                    canvas = FigureCanvasTkAgg(fig, master=plot_window)
+                    canvas.draw()
+                    canvas.get_tk_widget().pack(fill=BOTH, expand=True)
+                    
+                    # Add close button
+                    Button(
+                        plot_window,
+                        text="关闭",
+                        command=plot_window.destroy,
+                        padx=20,
+                        pady=5
+                    ).pack(pady=10)
+                    
+                    self.status_var.set("热图生成完成")
+                    
+                except Exception as e:
+                    messagebox.showerror("错误", f"生成热图失败:\n{str(e)}")
+                    self.status_var.set("热图生成失败")
+            
+            Button(
+                options_frame,
+                text="生成热图",
+                command=generate_heatmap,
+                bg="#9C27B0",
+                fg="white",
+                font=("Arial", 10, "bold"),
+                padx=30,
+                pady=8
+            ).pack(pady=20)
+            
+        except Exception as e:
+            messagebox.showerror("错误", f"显示热图失败:\n{str(e)}")
+    
+    def save_heatmap(self):
+        """Save clustering heatmap to file."""
+        if self.results_df is None or self.df is None:
+            messagebox.showwarning("警告", "没有可保存的数据")
+            return
+        
+        # Get column selections
+        control_cols = [self.control_listbox.get(i) for i in range(self.control_listbox.size())]
+        exp_cols = [self.exp_listbox.get(i) for i in range(self.exp_listbox.size())]
+        
+        if not control_cols or not exp_cols:
+            messagebox.showwarning("警告", "需要对照组和实验组列信息")
+            return
+        
+        # Ask for save location
+        filename = filedialog.asksaveasfilename(
+            title="保存热图",
+            defaultextension=".png",
+            filetypes=[("PNG files", "*.png"), ("PDF files", "*.pdf"), ("SVG files", "*.svg")]
+        )
+        
+        if filename:
+            try:
+                # Create options dialog
+                options_window = Tk()
+                options_window.title("热图设置")
+                options_window.geometry("400x250")
+                
+                # Options frame
+                options_frame = Frame(options_window, padx=20, pady=20)
+                options_frame.pack(fill=BOTH, expand=True)
+                
+                Label(options_frame, text="热图保存设置", font=("Arial", 12, "bold")).pack(pady=10)
+                
+                # Top N proteins
+                topn_frame = Frame(options_frame)
+                topn_frame.pack(fill=X, pady=5)
+                Label(topn_frame, text="显示蛋白质数量:").pack(side=LEFT)
+                topn_var = IntVar(value=50)
+                topn_spinbox = ttk.Spinbox(topn_frame, from_=10, to=200, textvariable=topn_var, width=10)
+                topn_spinbox.pack(side=LEFT, padx=5)
+                
+                # Filter significant
+                filter_var = BooleanVar(value=True)
+                ttk.Checkbutton(
+                    options_frame,
+                    text="仅显示差异显著的蛋白质",
+                    variable=filter_var
+                ).pack(pady=5)
+                
+                # Save button
+                def save_heatmap_file():
+                    try:
+                        options_window.destroy()
+                        self.status_var.set("正在保存热图...")
+                        
+                        output_path = Path(filename)
+                        create_heatmap(
+                            self.df,
+                            control_cols,
+                            exp_cols,
+                            self.results_df,
+                            top_n=topn_var.get(),
+                            filter_significant=filter_var.get(),
+                            output_path=output_path,
+                            title="Hierarchical Clustering Heatmap: Protein Expression"
+                        )
+                        
+                        messagebox.showinfo("成功", f"热图已保存到:\n{output_path}")
+                        self.status_var.set(f"热图已保存: {output_path.name}")
+                        
+                    except Exception as e:
+                        messagebox.showerror("错误", f"保存热图失败:\n{str(e)}")
+                        self.status_var.set("保存热图失败")
+                
+                Button(
+                    options_frame,
+                    text="保存",
+                    command=save_heatmap_file,
+                    bg="#673AB7",
+                    fg="white",
+                    font=("Arial", 10, "bold"),
+                    padx=30,
+                    pady=8
+                ).pack(pady=20)
+                
+            except Exception as e:
+                messagebox.showerror("错误", f"保存热图失败:\n{str(e)}")
     
     def on_closing(self):
         """Handle window close event to ensure clean exit."""

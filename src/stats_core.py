@@ -361,6 +361,244 @@ def create_volcano_plot(
     return fig
 
 
+def create_heatmap(
+    source_df: pd.DataFrame,
+    control_cols: List[str],
+    exp_cols: List[str],
+    results_df: Optional[pd.DataFrame] = None,
+    top_n: int = 50,
+    filter_significant: bool = True,
+    output_path: Optional[Path] = None,
+    title: str = "Protein Expression Heatmap"
+) -> plt.Figure:
+    """
+    Create hierarchical clustering heatmap of protein expression.
+    
+    Args:
+        source_df: Original data with expression values
+        control_cols: Control group column names
+        exp_cols: Experimental group column names
+        results_df: Results dataframe (optional, for filtering significant proteins)
+        top_n: Number of top proteins to display (by variance or significance)
+        filter_significant: If True, only show significant proteins (requires results_df)
+        output_path: Optional path to save the plot
+        title: Plot title
+        
+    Returns:
+        Matplotlib figure (clustermap)
+    """
+    # Set matplotlib font to avoid Chinese character issues
+    plt.rcParams['font.family'] = 'DejaVu Sans'
+    plt.rcParams['axes.unicode_minus'] = False
+    
+    # Select columns for heatmap
+    all_sample_cols = control_cols + exp_cols
+    
+    # Get data for heatmap
+    heatmap_data = source_df[all_sample_cols].apply(pd.to_numeric, errors='coerce')
+
+    # Drop columns that are completely NaN
+    heatmap_data = heatmap_data.dropna(axis=1, how='all')
+
+    # Ensure we still have columns to plot
+    if heatmap_data.shape[1] == 0:
+        raise ValueError("No valid expression columns for heatmap. Please check data contains numeric values.")
+    
+    # Filter data based on options
+    if results_df is not None and filter_significant and 'significant' in results_df.columns:
+        # Filter to only significant proteins
+        significant_mask = results_df['significant'].fillna(False)
+        heatmap_data = heatmap_data[significant_mask]
+        
+        if len(heatmap_data) == 0:
+            raise ValueError("No significant proteins found for heatmap")
+        
+        # If still too many, select top N by absolute log2fc
+        if len(heatmap_data) > top_n and 'log2fc' in results_df.columns:
+            abs_log2fc = results_df.loc[heatmap_data.index, 'log2fc'].abs()
+            top_indices = abs_log2fc.nlargest(top_n).index
+            heatmap_data = heatmap_data.loc[top_indices]
+    else:
+        # Select top N proteins by variance
+        variances = heatmap_data.var(axis=1)
+        top_indices = variances.nlargest(top_n).index
+        heatmap_data = heatmap_data.loc[top_indices]
+    
+    # Remove rows with all NaN or too many NaN (use current column count)
+    heatmap_data = heatmap_data.dropna(thresh=len(heatmap_data.columns) * 0.5)
+    
+    if len(heatmap_data) == 0:
+        raise ValueError("No valid data for heatmap after filtering")
+    
+    # Get the actual available columns after filtering
+    available_cols = list(heatmap_data.columns)
+    if len(available_cols) < 2:
+        raise ValueError("Heatmap requires at least 2 valid sample columns. Please check your data selection.")
+    
+    # Rename columns to English to avoid Chinese character encoding issues
+    # Map original column names to English names (Control1, Control2, Case1, Case2, etc.)
+    col_mapping = {}
+    control_count = 1
+    case_count = 1
+    
+    for col in available_cols:
+        if col in control_cols:
+            col_mapping[col] = f'Control{control_count}'
+            control_count += 1
+        else:
+            col_mapping[col] = f'Case{case_count}'
+            case_count += 1
+    
+    # Apply column renaming
+    heatmap_data = heatmap_data.rename(columns=col_mapping)
+    available_cols_english = [col_mapping[col] for col in available_cols]
+    
+    # Log2 transform for better visualization
+    heatmap_data_log = np.log2(heatmap_data + 1)
+    
+    # Z-score normalization (row-wise) - manual calculation for robustness
+    # Calculate mean and std for each row
+    row_means = heatmap_data_log.mean(axis=1)
+    row_stds = heatmap_data_log.std(axis=1)
+    
+    # Replace zero std with 1 to avoid division by zero
+    row_stds = row_stds.replace(0, 1)
+    
+    # Calculate z-score manually
+    heatmap_data_zscore = heatmap_data_log.sub(row_means, axis=0).div(row_stds, axis=0)
+    
+    # Remove columns that became all NaN after zscore
+    heatmap_data_zscore = heatmap_data_zscore.dropna(axis=1, how='all')
+    
+    # Remove rows with any NaN or Inf values (critical for clustering)
+    # Replace inf/-inf with NaN first
+    heatmap_data_zscore = heatmap_data_zscore.replace([np.inf, -np.inf], np.nan)
+    
+    # Drop rows with any NaN values (clustering requires complete data)
+    heatmap_data_zscore = heatmap_data_zscore.dropna(axis=0, how='any')
+    
+    # Update available_cols to match the final data
+    available_cols_final = list(heatmap_data_zscore.columns)
+    
+    if len(available_cols_final) < 2:
+        raise ValueError("Insufficient valid sample columns after standardization. At least 2 columns required.")
+    
+    # Check if we have enough proteins left
+    if len(heatmap_data_zscore) < 2:
+        raise ValueError(f"Insufficient proteins after removing invalid values. Need at least 2, have {len(heatmap_data_zscore)}")
+    
+    # Create column colors to distinguish control vs experimental (using English names)
+    col_colors = []
+    for col in available_cols_final:
+        if col.startswith('Control'):
+            col_colors.append('#1f77b4')  # Blue for control
+        else:  # Starts with 'Case'
+            col_colors.append('#d62728')  # Red for experimental
+    
+    # Verify dimensions match
+    if len(col_colors) != heatmap_data_zscore.shape[1]:
+        raise ValueError(f"Internal error: Color count ({len(col_colors)}) does not match data columns ({heatmap_data_zscore.shape[1]})")
+    
+    # Ensure we have enough data for clustering (need at least 2 rows and 2 columns)
+    n_proteins = heatmap_data_zscore.shape[0]
+    n_samples = heatmap_data_zscore.shape[1]
+    
+    if n_proteins < 2:
+        raise ValueError(f"Need at least 2 proteins for clustering, but only have {n_proteins}")
+    if n_samples < 2:
+        raise ValueError(f"Need at least 2 samples for clustering, but only have {n_samples}")
+    
+    # Final validation: ensure all values are finite
+    if not np.isfinite(heatmap_data_zscore.values).all():
+        print("Warning: Non-finite values detected in heatmap data")
+        print(f"NaN count: {np.isnan(heatmap_data_zscore.values).sum()}")
+        print(f"Inf count: {np.isinf(heatmap_data_zscore.values).sum()}")
+        # Fill remaining NaN/Inf with 0
+        heatmap_data_zscore = heatmap_data_zscore.fillna(0)
+        heatmap_data_zscore = heatmap_data_zscore.replace([np.inf, -np.inf], 0)
+    
+    # Create clustermap with dendrograms on both axes
+    try:
+        g = sns.clustermap(
+            heatmap_data_zscore,
+            cmap='RdBu_r',
+            center=0,
+            col_colors=col_colors,
+            figsize=(14, 12),
+            cbar_kws={'label': 'Z-score'},
+            cbar_pos=(0.88, 0.3, 0.02, 0.35),  # (left, bottom, width, height) - adjusted position
+            dendrogram_ratio=(0.15, 0.15),  # (row, col) dendrogram ratios - make them more visible
+            colors_ratio=0.015,
+            linewidths=0,
+            yticklabels=False,  # Hide protein names when too many
+            xticklabels=True,  # Show sample names
+            method='average',  # UPGMA linkage
+            metric='euclidean',
+            row_cluster=True,  # Must be True for row dendrogram
+            col_cluster=True,  # Must be True for col dendrogram
+            tree_kws=dict(linewidths=2.0)  # Thicker dendrogram lines
+        )
+        
+        # Manually adjust subplot positioning to avoid overlap
+        # Format: [left, bottom, right, top]
+        g.fig.subplots_adjust(top=0.93, bottom=0.05, left=0.05, right=0.85)
+        
+        # Set title with proper spacing
+        g.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.97)
+        
+        # Add legend for column colors (Type annotation)
+        from matplotlib.patches import Patch
+        legend_elements = [
+            Patch(facecolor='#d62728', label='Case', edgecolor='black', linewidth=0.5),
+            Patch(facecolor='#1f77b4', label='Control', edgecolor='black', linewidth=0.5)
+        ]
+        # Place legend in figure coordinates (outside the plot area)
+        legend = g.fig.legend(
+            handles=legend_elements,
+            title='Type',
+            title_fontsize=10,
+            fontsize=9,
+            loc='center right',
+            bbox_to_anchor=(0.98, 0.5),  # In figure coordinates
+            frameon=True,
+            fancybox=False,
+            edgecolor='black',
+            borderpad=0.8
+        )
+        
+        # Save if path provided
+        if output_path:
+            g.savefig(output_path, dpi=300, bbox_inches='tight')
+        
+        return g.fig
+        
+    except Exception as e:
+        # Print detailed error for debugging
+        import traceback
+        print(f"Clustering error: {str(e)}")
+        print(traceback.format_exc())
+        
+        # If clustering fails, create simple heatmap without clustering
+        print("Falling back to simple heatmap without dendrograms...")
+        fig, ax = plt.subplots(figsize=(12, 10))
+        sns.heatmap(
+            heatmap_data_zscore,
+            cmap='RdBu_r',
+            center=0,
+            ax=ax,
+            cbar_kws={'label': 'Z-score'},
+            yticklabels=False,
+            xticklabels=True
+        )
+        ax.set_title(title, fontsize=14, fontweight='bold')
+        plt.tight_layout()
+        
+        if output_path:
+            fig.savefig(output_path, dpi=300, bbox_inches='tight')
+        
+        return fig
+
+
 def load_data(
     input_path: Path,
     sheet_name: Optional[str] = None
