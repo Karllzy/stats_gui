@@ -257,6 +257,44 @@ def main():
             help="可视化差异表达结果"
         )
     
+    # Volcano plot labeling options
+    if generate_volcano:
+        st.subheader("🏷️ 火山图标注选项")
+        
+        label_col1, label_col2, label_col3 = st.columns(3)
+        
+        with label_col1:
+            top_n_labels = st.number_input(
+                "自动标注Top N显著点",
+                min_value=0,
+                max_value=50,
+                value=0,
+                step=1,
+                help="基于综合得分（-log10(q) × |log2FC|）标注最显著的N个点，0表示不自动标注"
+            )
+        
+        with label_col2:
+            label_font_size = st.slider(
+                "标注字体大小",
+                min_value=6,
+                max_value=16,
+                value=8,
+                step=1,
+                help="设置标注文本的字体大小"
+            )
+        
+        with label_col3:
+            st.write("")  # Spacer
+        
+        manual_labels_text = st.text_area(
+            "手动标注蛋白名称（每行一个）",
+            height=100,
+            help="输入要标注的蛋白/基因名称，每行一个。支持部分匹配（不区分大小写）"
+        )
+        
+        # Parse manual labels
+        manual_labels = [line.strip() for line in manual_labels_text.split('\n') if line.strip()]
+    
     if run_analysis:
         try:
             with st.spinner("🔄 正在计算统计量..."):
@@ -363,15 +401,30 @@ def main():
                     st.session_state.results_df,
                     alpha,
                     lfc_threshold,
-                    title="Volcano Plot: Differential Expression Analysis"
+                    title="Volcano Plot: Differential Expression Analysis",
+                    top_n_labels=top_n_labels,
+                    manual_labels=manual_labels if manual_labels else None,
+                    label_font_size=label_font_size,
+                    desc_col=desc_col
                 )
                 st.pyplot(fig)
                 
                 # Store figure for download
                 st.session_state.volcano_fig = fig
                 
+                # Show labeling info
+                if top_n_labels > 0 or manual_labels:
+                    label_info = []
+                    if top_n_labels > 0:
+                        label_info.append(f"自动标注了{top_n_labels}个最显著的点")
+                    if manual_labels:
+                        label_info.append(f"手动标注了{len(manual_labels)}个指定的蛋白")
+                    st.info("📌 " + "，".join(label_info))
+                
             except Exception as e:
                 st.error(f"❌ 生成火山图失败: {str(e)}")
+                import traceback
+                st.code(traceback.format_exc())
         
         st.divider()
         

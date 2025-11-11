@@ -37,6 +37,7 @@ from stats_core import (
     calculate_statistics,
     save_results_to_excel,
     create_volcano_plot,
+    create_heatmap,
     load_data
 )
 
@@ -81,6 +82,23 @@ class PQStatsGUI:
         self.lfc_var = DoubleVar(value=1.0)
         self.generate_volcano_var = BooleanVar(value=True)
         self.status_var = StringVar(value="就绪")
+        
+        # Volcano plot labeling options - Group 1
+        self.label_group1_criterion_var = StringVar(value="综合得分")
+        self.label_group1_order_var = StringVar(value="最小")
+        self.label_group1_count_var = IntVar(value=0)
+        
+        # Volcano plot labeling options - Group 2
+        self.label_group2_criterion_var = StringVar(value="q值")
+        self.label_group2_order_var = StringVar(value="最小")
+        self.label_group2_count_var = IntVar(value=0)
+        
+        # Label style choice
+        self.label_style_var = StringVar(value="数字图例")
+        
+        # Font size and manual labels
+        self.label_font_size_var = IntVar(value=8)
+        self.manual_labels_var = StringVar(value="")
         
         # Column selections
         self.control_cols = []
@@ -337,6 +355,105 @@ class PQStatsGUI:
             variable=self.generate_volcano_var
         ).pack(anchor=W, pady=5)
         
+        # Volcano plot labeling options (in a sub-frame)
+        label_section = ttk.LabelFrame(param_section, text="火山图标注选项", padding=10)
+        label_section.pack(fill=X, pady=5)
+        
+        # Label style selection
+        style_frame = Frame(label_section)
+        style_frame.pack(fill=X, pady=5)
+        Label(style_frame, text="标注方式:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        style_combo = ttk.Combobox(
+            style_frame,
+            textvariable=self.label_style_var,
+            values=["数字图例", "直线引出"],
+            state="readonly",
+            width=12
+        )
+        style_combo.pack(side=LEFT, padx=5)
+        Label(style_frame, text="(数字图例：无重叠；直线引出：直接标注)", fg="gray", font=("Arial", 8)).pack(side=LEFT, padx=5)
+        
+        # Label Group 1
+        group1_frame = Frame(label_section)
+        group1_frame.pack(fill=X, pady=3)
+        Label(group1_frame, text="标注组1:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        Label(group1_frame, text="标准:").pack(side=LEFT, padx=2)
+        criterion1_combo = ttk.Combobox(
+            group1_frame, 
+            textvariable=self.label_group1_criterion_var,
+            values=["综合得分", "q值", "p值"],
+            state="readonly",
+            width=10
+        )
+        criterion1_combo.pack(side=LEFT, padx=2)
+        Label(group1_frame, text="排序:").pack(side=LEFT, padx=2)
+        order1_combo = ttk.Combobox(
+            group1_frame,
+            textvariable=self.label_group1_order_var,
+            values=["最小", "最大"],
+            state="readonly",
+            width=8
+        )
+        order1_combo.pack(side=LEFT, padx=2)
+        Label(group1_frame, text="数量:").pack(side=LEFT, padx=2)
+        count1_spinbox = ttk.Spinbox(group1_frame, from_=0, to=50, textvariable=self.label_group1_count_var, width=6)
+        count1_spinbox.pack(side=LEFT, padx=2)
+        
+        # Label Group 2
+        group2_frame = Frame(label_section)
+        group2_frame.pack(fill=X, pady=3)
+        Label(group2_frame, text="标注组2:", font=("Arial", 9, "bold")).pack(side=LEFT, padx=5)
+        Label(group2_frame, text="标准:").pack(side=LEFT, padx=2)
+        criterion2_combo = ttk.Combobox(
+            group2_frame, 
+            textvariable=self.label_group2_criterion_var,
+            values=["综合得分", "q值", "p值"],
+            state="readonly",
+            width=10
+        )
+        criterion2_combo.pack(side=LEFT, padx=2)
+        Label(group2_frame, text="排序:").pack(side=LEFT, padx=2)
+        order2_combo = ttk.Combobox(
+            group2_frame,
+            textvariable=self.label_group2_order_var,
+            values=["最小", "最大"],
+            state="readonly",
+            width=8
+        )
+        order2_combo.pack(side=LEFT, padx=2)
+        Label(group2_frame, text="数量:").pack(side=LEFT, padx=2)
+        count2_spinbox = ttk.Spinbox(group2_frame, from_=0, to=50, textvariable=self.label_group2_count_var, width=6)
+        count2_spinbox.pack(side=LEFT, padx=2)
+        
+        # Font size
+        fontsize_frame = Frame(label_section)
+        fontsize_frame.pack(fill=X, pady=3)
+        Label(fontsize_frame, text="标注字体大小:").pack(side=LEFT, padx=5)
+        fontsize_scale = ttk.Scale(
+            fontsize_frame,
+            from_=6,
+            to=16,
+            orient=HORIZONTAL,
+            variable=self.label_font_size_var,
+            command=lambda v: self.fontsize_label.config(text=f"{int(float(v))}")
+        )
+        fontsize_scale.pack(side=LEFT, fill=X, expand=True, padx=5)
+        self.fontsize_label = Label(fontsize_frame, text=f"{self.label_font_size_var.get()}", width=4)
+        self.fontsize_label.pack(side=LEFT)
+        
+        # Manual labels (text area)
+        Label(label_section, text="手动标注蛋白名称（每行一个）:").pack(anchor=W, pady=(5, 2))
+        manual_text_frame = Frame(label_section)
+        manual_text_frame.pack(fill=BOTH, expand=True, pady=2)
+        
+        manual_scroll = Scrollbar(manual_text_frame)
+        manual_scroll.pack(side=RIGHT, fill=Y)
+        
+        from tkinter import Text
+        self.manual_labels_text = Text(manual_text_frame, height=3, yscrollcommand=manual_scroll.set)
+        self.manual_labels_text.pack(fill=BOTH, expand=True)
+        manual_scroll.config(command=self.manual_labels_text.yview)
+        
         # Analyze button
         Button(
             canvas,
@@ -474,6 +591,28 @@ class PQStatsGUI:
             text="📊 显示火山图",
             command=self.show_volcano,
             bg="#FF9800",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        Button(
+            btn_frame,
+            text="🔥 显示聚类热图",
+            command=self.show_heatmap,
+            bg="#9C27B0",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=5
+        ).pack(side=LEFT, padx=5)
+        
+        Button(
+            btn_frame,
+            text="💾 保存热图",
+            command=self.save_heatmap,
+            bg="#673AB7",
             fg="white",
             font=("Arial", 10, "bold"),
             padx=20,
@@ -818,6 +957,44 @@ class PQStatsGUI:
             except Exception as e:
                 messagebox.showerror("错误", f"保存失败:\n{str(e)}")
                 
+    def _get_label_config(self):
+        """Get label configuration for volcano plot."""
+        # Get manual labels from text widget
+        manual_labels_text = self.manual_labels_text.get("1.0", END).strip()
+        manual_labels = [line.strip() for line in manual_labels_text.split('\n') if line.strip()]
+        
+        # Get description column
+        desc_col = self.params.get('description_column')
+        if desc_col == 'None':
+            desc_col = None
+        
+        # Build label groups configuration
+        label_groups = []
+        
+        # Group 1
+        if self.label_group1_count_var.get() > 0:
+            label_groups.append({
+                'criterion': self.label_group1_criterion_var.get(),
+                'order': self.label_group1_order_var.get(),
+                'count': self.label_group1_count_var.get()
+            })
+        
+        # Group 2
+        if self.label_group2_count_var.get() > 0:
+            label_groups.append({
+                'criterion': self.label_group2_criterion_var.get(),
+                'order': self.label_group2_order_var.get(),
+                'count': self.label_group2_count_var.get()
+            })
+        
+        return {
+            'label_groups': label_groups,
+            'manual_labels': manual_labels if manual_labels else None,
+            'label_font_size': self.label_font_size_var.get(),
+            'label_style': self.label_style_var.get(),
+            'desc_col': desc_col
+        }
+    
     def save_volcano(self):
         """Save volcano plot to file."""
         if self.results_df is None:
@@ -833,12 +1010,19 @@ class PQStatsGUI:
         if filename:
             try:
                 output_path = Path(filename)
+                label_config = self._get_label_config()
+                
                 create_volcano_plot(
                     self.results_df,
                     self.params['alpha'],
                     self.params['lfc_threshold'],
                     output_path,
-                    title="Volcano Plot"
+                    title="Volcano Plot",
+                    label_groups=label_config['label_groups'],
+                    manual_labels=label_config['manual_labels'],
+                    label_font_size=label_config['label_font_size'],
+                    label_style=label_config['label_style'],
+                    desc_col=label_config['desc_col']
                 )
                 messagebox.showinfo("成功", f"火山图已保存到:\n{output_path}")
                 self.status_var.set(f"火山图已保存: {output_path.name}")
@@ -857,12 +1041,19 @@ class PQStatsGUI:
             plot_window.title("火山图 - Volcano Plot")
             plot_window.geometry("900x700")
             
+            label_config = self._get_label_config()
+            
             # Create figure
             fig = create_volcano_plot(
                 self.results_df,
                 self.params['alpha'],
                 self.params['lfc_threshold'],
-                title="Volcano Plot: Differential Expression Analysis"
+                title="Volcano Plot: Differential Expression Analysis",
+                label_groups=label_config['label_groups'],
+                manual_labels=label_config['manual_labels'],
+                label_font_size=label_config['label_font_size'],
+                label_style=label_config['label_style'],
+                desc_col=label_config['desc_col']
             )
             
             # Embed in tkinter window
@@ -881,6 +1072,193 @@ class PQStatsGUI:
             
         except Exception as e:
             messagebox.showerror("错误", f"显示图表失败:\n{str(e)}")
+    
+    def show_heatmap(self):
+        """Show clustering heatmap in new window."""
+        if self.results_df is None or self.df is None:
+            messagebox.showwarning("警告", "没有可显示的数据")
+            return
+        
+        # Get column selections
+        control_cols = [self.control_listbox.get(i) for i in range(self.control_listbox.size())]
+        exp_cols = [self.exp_listbox.get(i) for i in range(self.exp_listbox.size())]
+        
+        if not control_cols or not exp_cols:
+            messagebox.showwarning("警告", "需要对照组和实验组列信息")
+            return
+        
+        try:
+            # Create new window for heatmap options
+            options_window = Tk()
+            options_window.title("热图设置")
+            options_window.geometry("400x250")
+            
+            # Options frame
+            options_frame = Frame(options_window, padx=20, pady=20)
+            options_frame.pack(fill=BOTH, expand=True)
+            
+            Label(options_frame, text="热图显示设置", font=("Arial", 12, "bold")).pack(pady=10)
+            
+            # Top N proteins
+            topn_frame = Frame(options_frame)
+            topn_frame.pack(fill=X, pady=5)
+            Label(topn_frame, text="显示蛋白质数量:").pack(side=LEFT)
+            topn_var = IntVar(value=50)
+            topn_spinbox = ttk.Spinbox(topn_frame, from_=10, to=200, textvariable=topn_var, width=10)
+            topn_spinbox.pack(side=LEFT, padx=5)
+            
+            # Filter significant
+            filter_var = BooleanVar(value=True)
+            ttk.Checkbutton(
+                options_frame,
+                text="仅显示差异显著的蛋白质",
+                variable=filter_var
+            ).pack(pady=5)
+            
+            # Generate button
+            def generate_heatmap():
+                try:
+                    options_window.destroy()
+                    self.status_var.set("正在生成热图...")
+                    
+                    # Create heatmap
+                    fig = create_heatmap(
+                        self.df,
+                        control_cols,
+                        exp_cols,
+                        self.results_df,
+                        top_n=topn_var.get(),
+                        filter_significant=filter_var.get(),
+                        title="Hierarchical Clustering Heatmap: Protein Expression"
+                    )
+                    
+                    # Create new window to display heatmap
+                    plot_window = Tk()
+                    plot_window.title("聚类热图 - Clustering Heatmap")
+                    plot_window.geometry("1000x800")
+                    
+                    # Embed in tkinter window
+                    canvas = FigureCanvasTkAgg(fig, master=plot_window)
+                    canvas.draw()
+                    canvas.get_tk_widget().pack(fill=BOTH, expand=True)
+                    
+                    # Add close button
+                    Button(
+                        plot_window,
+                        text="关闭",
+                        command=plot_window.destroy,
+                        padx=20,
+                        pady=5
+                    ).pack(pady=10)
+                    
+                    self.status_var.set("热图生成完成")
+                    
+                except Exception as e:
+                    messagebox.showerror("错误", f"生成热图失败:\n{str(e)}")
+                    self.status_var.set("热图生成失败")
+            
+            Button(
+                options_frame,
+                text="生成热图",
+                command=generate_heatmap,
+                bg="#9C27B0",
+                fg="white",
+                font=("Arial", 10, "bold"),
+                padx=30,
+                pady=8
+            ).pack(pady=20)
+            
+        except Exception as e:
+            messagebox.showerror("错误", f"显示热图失败:\n{str(e)}")
+    
+    def save_heatmap(self):
+        """Save clustering heatmap to file."""
+        if self.results_df is None or self.df is None:
+            messagebox.showwarning("警告", "没有可保存的数据")
+            return
+        
+        # Get column selections
+        control_cols = [self.control_listbox.get(i) for i in range(self.control_listbox.size())]
+        exp_cols = [self.exp_listbox.get(i) for i in range(self.exp_listbox.size())]
+        
+        if not control_cols or not exp_cols:
+            messagebox.showwarning("警告", "需要对照组和实验组列信息")
+            return
+        
+        # Ask for save location
+        filename = filedialog.asksaveasfilename(
+            title="保存热图",
+            defaultextension=".png",
+            filetypes=[("PNG files", "*.png"), ("PDF files", "*.pdf"), ("SVG files", "*.svg")]
+        )
+        
+        if filename:
+            try:
+                # Create options dialog
+                options_window = Tk()
+                options_window.title("热图设置")
+                options_window.geometry("400x250")
+                
+                # Options frame
+                options_frame = Frame(options_window, padx=20, pady=20)
+                options_frame.pack(fill=BOTH, expand=True)
+                
+                Label(options_frame, text="热图保存设置", font=("Arial", 12, "bold")).pack(pady=10)
+                
+                # Top N proteins
+                topn_frame = Frame(options_frame)
+                topn_frame.pack(fill=X, pady=5)
+                Label(topn_frame, text="显示蛋白质数量:").pack(side=LEFT)
+                topn_var = IntVar(value=50)
+                topn_spinbox = ttk.Spinbox(topn_frame, from_=10, to=200, textvariable=topn_var, width=10)
+                topn_spinbox.pack(side=LEFT, padx=5)
+                
+                # Filter significant
+                filter_var = BooleanVar(value=True)
+                ttk.Checkbutton(
+                    options_frame,
+                    text="仅显示差异显著的蛋白质",
+                    variable=filter_var
+                ).pack(pady=5)
+                
+                # Save button
+                def save_heatmap_file():
+                    try:
+                        options_window.destroy()
+                        self.status_var.set("正在保存热图...")
+                        
+                        output_path = Path(filename)
+                        create_heatmap(
+                            self.df,
+                            control_cols,
+                            exp_cols,
+                            self.results_df,
+                            top_n=topn_var.get(),
+                            filter_significant=filter_var.get(),
+                            output_path=output_path,
+                            title="Hierarchical Clustering Heatmap: Protein Expression"
+                        )
+                        
+                        messagebox.showinfo("成功", f"热图已保存到:\n{output_path}")
+                        self.status_var.set(f"热图已保存: {output_path.name}")
+                        
+                    except Exception as e:
+                        messagebox.showerror("错误", f"保存热图失败:\n{str(e)}")
+                        self.status_var.set("保存热图失败")
+                
+                Button(
+                    options_frame,
+                    text="保存",
+                    command=save_heatmap_file,
+                    bg="#673AB7",
+                    fg="white",
+                    font=("Arial", 10, "bold"),
+                    padx=30,
+                    pady=8
+                ).pack(pady=20)
+                
+            except Exception as e:
+                messagebox.showerror("错误", f"保存热图失败:\n{str(e)}")
     
     def on_closing(self):
         """Handle window close event to ensure clean exit."""
